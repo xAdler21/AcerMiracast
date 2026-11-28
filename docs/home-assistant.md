@@ -240,6 +240,9 @@ Inputs that are not connected can be left out of `options`. Win+K needs `wireles
 
 ### 4. Wall tablet dashboard
 
+Without Home Assistant, a wall tablet can simply show `http://10.21.0.232:8445/wall`: the panel
+without the "Verwaltung" button and screen sharing, with the status of the beacon box.
+
 A card for the dashboard (edit dashboard -> add card -> manual):
 
 ```yaml

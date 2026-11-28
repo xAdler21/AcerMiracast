@@ -101,6 +101,8 @@
   body[data-page="open"] #to-home, body[data-page="admin"] #to-admin { display: none; }
   body[data-page="admin"] .top { justify-content: flex-start; }
   body[data-page="admin"] .admin-gap { margin-top: 16px; }
+  body.wall .top, body.wall #share-sec { display: none !important; }
+  body.wall #b-sec { display: block !important; }
 </style>
 </head>
 <body data-page="open">
@@ -241,8 +243,10 @@
 const POWER = { on: ["An", "up"], off: ["Aus", "unknown"], warming: ["Startet …", "degraded"],
                 cooling: ["Kühlt ab …", "degraded"], unknown: ["Unbekannt", "unknown"] };
 const $ = id => document.getElementById(id);
-// "/" is the open panel, "/admin" the whole one (the Plintus app puts its PIN in front of it)
+// "/" is the open panel, "/admin" the whole one (the Plintus app puts its PIN in front of it),
+// "/wall" the open panel for a wall tablet: no link to /admin, no screen sharing, plus the box status
 const ADMIN = document.body.dataset.page === "admin";
+const WALL = document.body.classList.contains("wall");
 if (ADMIN) document.title = "Beamer – Verwaltung";
 // switching pages keeps ?name=…; leaving the page ends a screen share started here
 for (const id of ["to-admin", "to-home"]) {
@@ -856,7 +860,7 @@ function showReceiver(r) {
     streamShown = false;
     body.replaceChildren(el("p", { className: "note",
       textContent: "Niemand überträgt. Am Laptop Win+K drücken und „" + (r.name || "den Raum") +
-                   "“ wählen, oder oben „Bildschirm teilen“." }));
+                   (WALL ? "“ wählen." : "“ wählen, oder oben „Bildschirm teilen“.") }));
     return;
   }
   head("r", s.playing ? "up" : "degraded", s.playing ? "läuft" : "verbindet …");

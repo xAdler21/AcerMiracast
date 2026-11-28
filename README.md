@@ -102,6 +102,7 @@ page ends it):
 | Page | Content |
 |---|---|
 | `/` | power, hide, freeze, inputs (shown also while the projector is off), screen sharing, who presents (preview, sound level, "Übertragung beenden"), volume of the transmission, disconnecting presenters, requests of other presenters |
+| `/wall` | for a wall tablet: the same as `/` without the "Verwaltung" button and without screen sharing, plus the status of the beacon box ("Funk-Sender", read only) |
 | `/admin` | everything else, nothing twice: picture settings, remote-control keys, split screen and moderator, AirView (screenshot of what the projector shows), administration of the Acer web interface and the EZCast module, sound target, beacon box and Wi-Fi Direct mode |
 
 The admin page shows its sections also while the projector is off, with a note: switched off it

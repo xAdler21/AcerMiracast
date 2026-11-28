@@ -2,6 +2,7 @@
 //!
 //!   GET  /                 the open panel (basic functions, screen sharing)
 //!   GET  /admin            the whole panel; the Plintus app puts its own PIN in front of it
+//!   GET  /wall             the open panel for a wall tablet: no link to /admin, no screen sharing, box status
 //!   GET  /api/status       everything the panel shows, as JSON
 //!   GET  /api/audio        sound level of the running session
 //!   GET  /api/share        WebSocket: screen sharing from the browser (share.rs)
@@ -502,9 +503,15 @@ pub fn start(bind: &str, port: u16, monitor: Arc<Monitor>, hub: Arc<Hub>, share:
     Ok(())
 }
 
-/// The page, as the open panel or as the admin panel.
-fn page(admin: bool) -> String {
-    if admin { PAGE.replacen("<body data-page=\"open\">", "<body data-page=\"admin\">", 1) } else { PAGE.to_string() }
+/// The page as the open panel ("open"), the admin panel ("admin") or the wall-tablet panel
+/// ("wall": the open panel without the link to /admin and without screen sharing, plus the box status).
+fn page(kind: &str) -> String {
+    const OPEN: &str = "<body data-page=\"open\">";
+    match kind {
+        "admin" => PAGE.replacen(OPEN, "<body data-page=\"admin\">", 1),
+        "wall" => PAGE.replacen(OPEN, "<body data-page=\"open\" class=\"wall\">", 1),
+        _ => PAGE.to_string(),
+    }
 }
 
 fn respond(stream: &mut TcpStream, code: u16, content_type: &str, body: &[u8]) -> io::Result<()> {
@@ -554,8 +561,9 @@ fn handle(mut stream: TcpStream, monitor: &Monitor, hub: &Arc<Hub>, share: &Shar
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let path = target.split('?').next().unwrap_or("");
     match (method, path) {
-        ("GET", "/") => respond(&mut stream, 200, "text/html; charset=utf-8", page(false).as_bytes()),
-        ("GET", "/admin") => respond(&mut stream, 200, "text/html; charset=utf-8", page(true).as_bytes()),
+        ("GET", "/") => respond(&mut stream, 200, "text/html; charset=utf-8", page("open").as_bytes()),
+        ("GET", "/admin") => respond(&mut stream, 200, "text/html; charset=utf-8", page("admin").as_bytes()),
+        ("GET", "/wall") => respond(&mut stream, 200, "text/html; charset=utf-8", page("wall").as_bytes()),
         ("GET", "/api/audio") => respond(&mut stream, 200, "application/json", hub.audio.status().to_string().as_bytes()),
         ("GET", "/api/share") => {
             // A WebSocket is not protected by CORS: only pages of this panel may open it.
@@ -629,10 +637,13 @@ fn handle(mut stream: TcpStream, monitor: &Monitor, hub: &Arc<Hub>, share: &Shar
 mod tests {
     #[test]
     fn admin_page_only_changes_the_body_tag() {
-        let admin = super::page(true);
+        let admin = super::page("admin");
         assert!(admin.contains("<body data-page=\"admin\">"));
         // the CSS rule that hides admin sections on the open page must stay as it is
         assert!(admin.contains("body[data-page=\"open\"] .admin-only"));
-        assert!(super::page(false).contains("<body data-page=\"open\">"));
+        assert!(super::page("open").contains("<body data-page=\"open\">"));
+        let wall = super::page("wall");
+        assert!(wall.contains("<body data-page=\"open\" class=\"wall\">"));
+        assert!(wall.contains("body.wall .top, body.wall #share-sec"));
     }
 }
