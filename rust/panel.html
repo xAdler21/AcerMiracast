@@ -81,7 +81,10 @@
   .mode.current { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
   .mode button { margin-top: auto; align-self: flex-start; min-width: 0; padding: 8px 12px; }
   .mode p { margin: 0; color: var(--muted); font-size: .92rem; line-height: 1.4; }
+  #r-body { display: grid; gap: 0 16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
   #r-body img { max-width: 640px; }
+  .targets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+  .targets button { min-width: 0; padding: 8px 12px; }
   .meter { display: grid; gap: 3px; min-width: 160px; max-width: 320px; }
   .meter div { height: 8px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; }
   .meter span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--up));
@@ -118,8 +121,8 @@
   </section>
   <section class="wide open-only" id="share-sec">
     <h2><span class="dot" id="share-dot"></span>Bildschirm teilen<span class="state" id="share-state"></span></h2>
-    <p class="note">Zeigt den Bildschirm dieses PCs auf dem Beamer, ohne Win+K. Den Bildschirm oder das
-      Fenster wählst du im Fenster des Browsers.</p>
+    <p class="note">Zeigt den Bildschirm dieses PCs ohne Win+K auf den Geräten mit „Win+K hierher“
+      (unten bei „Geräte“). Den Bildschirm oder das Fenster wählst du im Fenster des Browsers.</p>
     <div class="share-row">
       <label class="note" for="share-audio">Ton</label>
       <select id="share-audio"></select>
@@ -145,10 +148,15 @@
         <div><span id="r-right" style="width:0"></span></div>
       </div>
     </div>
-    <div class="buttons" id="r-actions" hidden>
-      <button id="r-stop" class="danger">Übertragung beenden</button>
-    </div>
     <p class="warn" id="r-msg" role="status"></p>
+  </section>
+  <section class="wide open-only" id="o-sec">
+    <h2><span class="dot" id="o-dot"></span>Geräte<span class="state" id="o-state">…</span></h2>
+    <p class="note">Der Beamer und jeder PC mit acermiracast-client. „Win+K hierher“: Das Gerät bekommt
+      Win+K und „Bildschirm teilen“; wohin eine einzelne Übertragung geht, stellst du bei „Übertragung“ um.
+      Mehrere Übertragungen auf einem Gerät stehen nebeneinander, bis zu vier.</p>
+    <div id="o-body"></div>
+    <p class="warn" id="o-msg" role="status"></p>
   </section>
   <section class="wide admin-only" id="s-sec">
     <h2>Einstellungen am Beamer</h2>
@@ -258,7 +266,6 @@ for (const id of ["to-admin", "to-home"]) {
       e.preventDefault();
   };
 }
-let streamShown = false;
 let lastStatus = null;
 
 function el(tag, props, children) {
@@ -851,36 +858,70 @@ $("v-auto").onchange = () => {
   if (airviewTimer) loadAirview();
 };
 
-function showReceiver(r) {
-  const body = $("r-body");
-  const s = r.session;
-  $("r-actions").hidden = !s;
-  if (!s) {
+// one box per running session; rebuilt only when sessions come or go, so the previews keep running
+let shownSessions = "";
+function showReceiver(r, outputs) {
+  const body = $("r-body"), list = r.sessions || [];
+  if (!list.length) {
     head("r", "up", "bereit");
-    streamShown = false;
+    shownSessions = "";
     body.replaceChildren(el("p", { className: "note",
       textContent: "Niemand überträgt. Am Laptop Win+K drücken und „" + (r.name || "den Raum") +
                    (WALL ? "“ wählen." : "“ wählen, oder oben „Bildschirm teilen“.") }));
     return;
   }
-  head("r", s.playing ? "up" : "degraded", s.playing ? "läuft" : "verbindet …");
-  const info = rows([["Gerät", s.source], ["Adresse", s.ip], ["Dauer", duration(s.seconds)],
-    ["Video", s.video], ["Am Beamer", s.output]]);
-  if (s.frames > 0 && streamShown) {           // keep the running <img>, only swap the text
-    body.firstChild.replaceWith(info);
+  const playing = list.every(s => s.playing);
+  head("r", playing ? "up" : "degraded", !playing ? "verbindet …" : list.length === 1 ? "läuft" : list.length + " gleichzeitig");
+  const parts = s => [
+    rows([["Gerät", s.source], ["Adresse", s.ip], ["Dauer", duration(s.seconds)], ["Video", s.video],
+          ["Art", s.background ? "Hintergrund: nur zu sehen, wo sonst niemand zeigt" : ""]]),
+    el("div", { className: "targets" }, [el("span", { className: "note", textContent: "Ziel" }),
+      ...(outputs || []).map(o => {
+        const on = s.targets.includes(o.id);
+        const b = button(o.name, on, false, () => api("session_targets", s.id,
+          { targets: on ? s.targets.filter(t => t !== o.id) : s.targets.concat(o.id) }, null, $("r-msg")));
+        b.ariaPressed = on;
+        return b;
+      })]),
+    el("div", { className: "buttons" }, [button("Übertragung beenden", false, false,
+      () => api("session_stop", s.id, null, "Die Übertragung von „" + s.source + "“ beenden?", $("r-msg")))]),
+  ];
+  const ids = list.map(s => s.id + (s.frames > 0 ? "+" : "")).join(",");
+  if (ids === shownSessions) {                 // keep the running <img>, only swap the rest
+    list.forEach((s, i) => parts(s).forEach((p, j) => body.children[i].children[j].replaceWith(p)));
     return;
   }
-  body.replaceChildren(info);
-  if (s.frames > 0) {
-    body.append(el("img", { src: "/stream", alt: "Übertragenes Bild", style: "margin-top:12px" }));
-    streamShown = true;
-  }
+  shownSessions = ids;
+  body.replaceChildren(...list.map(s => el("div", { className: "client" }, [...parts(s),
+    ...(s.frames > 0 ? [el("img", { src: "/stream?id=" + s.id, alt: "Bild von " + s.source, style: "margin-top:12px" })] : [])])));
 }
 
-$("r-stop").onclick = () => {
-  const s = lastStatus && lastStatus.receiver.session;
-  api("session_stop", "", null, "Die Übertragung von „" + (s ? s.source : "") + "“ beenden?", $("r-msg"));
-};
+// ---- outputs: projector and PCs with acermiracast-client (outputs.rs) ---------------------------
+const OUTPUT_STATES = { "Wartebild": ["zeigt das Wartebild", "up"], "verbindet …": ["verbindet …", "degraded"],
+                        "": ["nicht verbunden", "unknown"] };
+function showOutputs(list) {
+  list = list || [];
+  const connected = list.filter(o => o.connected).length;
+  head("o", !list.length ? "unknown" : connected ? "up" : "degraded",
+       list.length ? connected + " von " + list.length + " verbunden" : "kein Gerät");
+  if (!list.length) {
+    $("o-body").replaceChildren(note("Kein Beamer eingerichtet und kein PC mit acermiracast-client angemeldet."));
+    return;
+  }
+  $("o-body").replaceChildren(...list.map(o => {
+    const who = o.showing.map(s => s.name + (s.background ? " (Hintergrund)" : "")).join(", ");
+    const [text, cls] = o.state === "Präsentation" ? ["zeigt " + (who || "…"), "up"]
+      : OUTPUT_STATES[o.state] || [o.state, o.state.startsWith("Fehler") ? "down" : "unknown"];
+    const b = button("Win+K hierher", o.default, false, () => api("output_default", o.id, { on: !o.default }, null, $("o-msg")));
+    b.ariaPressed = o.default;
+    return el("div", { className: "setting" }, [
+      el("i", { className: "dot " + cls }),
+      el("span", { textContent: o.name + (o.kind === "projector" ? " (Beamer)" : " (PC " + o.address + ")") + ": " + text +
+                                (o.standby ? "" : ", ohne Wartebild") }),
+      b,
+    ]);
+  }));
+}
 
 // ---- sound level ------------------------------------------------------------------------------
 let meterTimer = null;
@@ -916,13 +957,17 @@ $("t-target").onchange = () => api("audio_target", $("t-target").value, null, nu
 const SHARE_AUDIO_KEY = "acermiracast.share.audio";
 const share = { running: false };
 function shareMsg(text) { $("share-msg").textContent = text || ""; }
+// default outputs that already show four presentations side by side: sharing would take them over
+function fullOutputs() {
+  return (lastStatus && lastStatus.outputs || []).filter(o => o.default && o.showing.filter(s => !s.background).length >= 4);
+}
 function shareState() {
-  const busy = lastStatus && lastStatus.receiver.session;
+  const full = fullOutputs();
   $("share-start").hidden = share.running;
   $("share-stop").hidden = !share.running;
   $("share-audio").disabled = share.running;
-  $("share-dot").className = "dot " + (share.running ? "up" : busy ? "degraded" : "");
-  $("share-state").textContent = share.running ? "läuft" : busy ? "belegt von „" + busy.source + "“" : "";
+  $("share-dot").className = "dot " + (share.running ? "up" : full.length ? "degraded" : "");
+  $("share-state").textContent = share.running ? "läuft" : full.length ? "voll: " + full.map(o => o.name).join(", ") : "";
 }
 function shareProblem() {
   if (!window.isSecureContext)
@@ -981,9 +1026,9 @@ async function startShare() {
   if (problem) return shareMsg(problem);
   const config = await encoderConfig();
   if (!config) return shareMsg("Dieser Browser kann kein H.264 (Constrained Baseline, 1280×720) codieren.");
-  const busy = lastStatus && lastStatus.receiver.session;
-  if (busy && !confirm("Gerade zeigt „" + busy.source + "“. Übernehmen? Die Übertragung von „" +
-                       busy.source + "“ wird dabei beendet.")) return;
+  const full = fullOutputs();
+  if (full.length && !confirm("Auf „" + full.map(o => o.name).join(", ") + "“ zeigen schon vier nebeneinander. " +
+                              "Übernehmen? Deren Übertragungen werden dabei beendet.")) return;
   const audioChoice = $("share-audio").value;
   let display;
   try {
@@ -1014,7 +1059,7 @@ async function startShare() {
   const videoTrack = display.getVideoTracks()[0];
   videoTrack.onended = () => stopShare("");               // "Freigabe beenden" in the browser
 
-  ws.onopen = () => ws.send(JSON.stringify({ type: "hello", name: shareName(), takeover: !!busy }));
+  ws.onopen = () => ws.send(JSON.stringify({ type: "hello", name: shareName(), takeover: full.length > 0 }));
   ws.onclose = () => { if (share.running) stopShare(share.started ? "Die Verbindung zum Server ist weg." : "Der Server hat abgelehnt."); };
   ws.onmessage = e => {
     if (typeof e.data !== "string") return;
@@ -1024,7 +1069,7 @@ async function startShare() {
       runVideo(videoTrack, config);
       if (audioTrack) runAudio(audioTrack);
     } else if (m.type === "busy") {
-      stopShare("Gerade zeigt „" + m.by + "“.");
+      stopShare("Kein Platz mehr: dort zeigen schon „" + m.by + "“.");
     } else if (m.type === "key") {
       share.needKey = true;
       encodeCanvas();                                      // a still screen sends no new frames
@@ -1161,7 +1206,7 @@ function showP2P(b, r) {
   const box = $("b-p2p");
   box.hidden = !b.reachable || !b.p2p || b.p2p === "none";
   if (box.hidden) return;
-  const busy = !!b.p2p_busy, running = !!(r && r.session);
+  const busy = !!b.p2p_busy, running = !!(r && r.sessions.length);
   $("b-modes").replaceChildren(...P2P_MODES.map(([value, title, text]) => {
     const current = b.p2p === value;
     const label = current ? (busy ? "Wird eingestellt …" : "Eingestellt") : "Einstellen";
@@ -1209,11 +1254,12 @@ async function refresh() {
     showSettings(data.projector);
     showConference(data);
     showAdmin(data);
-    showReceiver(data.receiver);
+    showReceiver(data.receiver, data.outputs);
+    showOutputs(data.outputs);
     showBeacon(data.beacon);
     showP2P(data.beacon, data.receiver);
   } catch (e) {
-    ["p", "r", "b"].forEach(x => head(x, "down", "Server antwortet nicht"));
+    ["p", "r", "b", "o"].forEach(x => head(x, "down", "Server antwortet nicht"));
   }
 }
 refresh();

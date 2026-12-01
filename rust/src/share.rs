@@ -1,14 +1,17 @@
-//! Screen sharing from the panel: the browser captures the screen (getDisplayMedia), encodes
-//! H.264 Constrained Baseline 1280x720 itself (WebCodecs) and sends it over a WebSocket on the
-//! panel's port (GET /api/share). The access units go to the projector unchanged, like the
-//! Win+K passthrough; sound goes to the shared audio sink.
+//! Screen sharing from the panel, or from a program: the browser captures the screen
+//! (getDisplayMedia), encodes H.264 Constrained Baseline 1280x720 itself (WebCodecs) and sends it
+//! over a WebSocket on the panel's port (GET /api/share). The access units go to the outputs
+//! unchanged, like the Win+K passthrough; sound goes to the shared audio sink.
 //!
-//! Messages from the browser:
-//!   text   {"type":"hello","name":"Partyraum-PC","takeover":false}   first message
+//! Messages from the sender:
+//!   text   {"type":"hello","name":"Pult-PC","targets":["tv"],"background":false,"takeover":false}
+//!          first message. targets: output ids (outputs.rs), without them the default outputs.
+//!          background: shown only where nobody else presents. takeover: end the presentations
+//!          on outputs that are full (MAX_SPLIT side by side) instead of answering "busy".
 //!   binary 0x01 flags(1: key frame) pts_us(u64 BE) | H.264 access unit (Annex B)
 //!   binary 0x02 channels(u8) pts_us(u64 BE) rate(u32 BE) | PCM s16 little endian, interleaved
 //! Messages to the browser (text):
-//!   {"type":"started"}  {"type":"busy","by":"..."}  {"type":"key"}  {"type":"ended","reason":"..."}
+//!   {"type":"started","id":7}  {"type":"busy","by":"..."}  {"type":"key"}  {"type":"ended","reason":"..."}
 
 use std::io::{self, BufReader, Write};
 use std::net::{IpAddr, TcpStream};
@@ -19,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::ezdisplay::Output;
+use crate::outputs::Outputs;
 use crate::hub::{Hub, SessionInfo, log};
 use crate::media::{Pipeline, VideoSize};
 use crate::ws::{self, Message};
@@ -32,7 +35,7 @@ pub struct ShareOptions {
 const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 
 pub fn serve(mut stream: TcpStream, mut reader: BufReader<TcpStream>, key: &str, peer: IpAddr,
-             hub: Arc<Hub>, output: Option<Output>, o: &ShareOptions) -> io::Result<()> {
+             hub: Arc<Hub>, output: Option<Outputs>, o: &ShareOptions) -> io::Result<()> {
     ws::handshake(&mut stream, key)?;
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -56,57 +59,71 @@ pub fn serve(mut stream: TcpStream, mut reader: BufReader<TcpStream>, key: &str,
         .filter(|c| !c.is_control()).take(40).collect::<String>().trim().to_string();
     let name = if name.is_empty() { "Browser".to_string() } else { name };
 
-    // claim the receiver; somebody already projecting is ended first if the user agreed
-    let stop = Arc::new(AtomicBool::new(false));
-    let info = || SessionInfo {
-        source: name.clone(), ip: format!("{peer} (Bildschirm teilen)"), playing: true,
-        started: Instant::now(), frames: 0, video: "direkt aus dem Browser".into(),
+    let targets: Option<Vec<String>> = hello["targets"].as_array()
+        .map(|list| list.iter().filter_map(Value::as_str).take(16).map(|t| t.chars().take(32).collect()).collect());
+    let background = hello["background"] == true;
+
+    // an output that already shows MAX_SPLIT presentations: "busy", or end them if the sender agreed
+    let full = match (&output, background) {
+        (Some(o), false) => o.full(&targets),
+        _ => Vec::new(),
     };
-    if let Err(busy) = hub.begin_session(info(), stop.clone()) {
+    if !full.is_empty() {
+        let by: Vec<String> = full.iter().filter_map(|id| hub.session(*id)).map(|s| s.source).collect();
         if hello["takeover"] != true {
-            return ws::text(&mut stream, &json!({"type": "busy", "by": busy}).to_string());
+            return ws::text(&mut stream, &json!({"type": "busy", "by": by.join(", ")}).to_string());
         }
-        log(format!("share: '{name}' ({peer}) takes over from '{busy}'"));
-        hub.stop_session();
+        log(format!("share: '{name}' ({peer}) takes over from {}", by.join(", ")));
+        full.iter().for_each(|id| { hub.stop_session(*id); });
         let until = Instant::now() + Duration::from_secs(8);
-        loop {
-            thread::sleep(Duration::from_millis(100));
-            match hub.begin_session(info(), stop.clone()) {
-                Ok(()) => break,
-                Err(still) if Instant::now() > until => {
-                    return ws::text(&mut stream, &json!({"type": "busy", "by": still}).to_string());
-                }
-                Err(_) => {}
+        while full.iter().any(|id| hub.session(*id).is_some()) {
+            if Instant::now() > until {
+                return ws::text(&mut stream, &json!({"type": "busy", "by": by.join(", ")}).to_string());
             }
+            thread::sleep(Duration::from_millis(100));
         }
     }
-    log(format!("share: '{name}' from {peer} started"));
-    let result = run(&mut stream, &mut reader, &mut frames, &hub, output, o, &stop);
+    let stop = Arc::new(AtomicBool::new(false));
+    let info = SessionInfo {
+        id: 0, source: name.clone(), ip: format!("{peer} (geteilt)"), playing: true, started: Instant::now(),
+        frames: 0, video: "direkt vom Sender".into(), targets, background,
+    };
+    let id = hub.begin_session(info, stop.clone());
+    if let Some(o) = &output {
+        o.refresh();
+    }
+    log(format!("share: '{name}' from {peer} started{}", if background { " (background)" } else { "" }));
+    let result = run(id, &mut stream, &mut reader, &mut frames, &hub, output.clone(), o, &stop);
     let reason = match &result {
         Ok(r) => r.to_string(),
         Err(e) => format!("Verbindung verloren: {e}"),
     };
     let _ = ws::text(&mut stream, &json!({"type": "ended", "reason": reason}).to_string());
     let _ = ws::write(&mut stream, 0x8, &[]);
-    hub.end_session();
+    hub.end_session(id);
+    if let Some(o) = &output {
+        o.refresh();
+    }
     log(format!("share: '{name}' ended ({reason})"));
     Ok(())
 }
 
 /// Runs the shared session; Ok(reason it ended).
-fn run(stream: &mut TcpStream, reader: &mut BufReader<TcpStream>, frames: &mut ws::Reader, hub: &Arc<Hub>,
-       output: Option<Output>, o: &ShareOptions, stop: &AtomicBool) -> io::Result<&'static str> {
-    ws::text(stream, &json!({"type": "started"}).to_string())?;
-    let mut pipeline = Pipeline::new_h264(hub.clone(), output.clone(), &o.video, o.preview);
+fn run(id: u64, stream: &mut TcpStream, reader: &mut BufReader<TcpStream>, frames: &mut ws::Reader, hub: &Arc<Hub>,
+       output: Option<Outputs>, o: &ShareOptions, stop: &AtomicBool) -> io::Result<&'static str> {
+    ws::text(stream, &json!({"type": "started", "id": id}).to_string())?;
+    let mut pipeline = Pipeline::new_h264(id, hub.clone(), output.clone(), &o.video, o.preview);
     let mut last_message = Instant::now();
     let mut ping_at = Instant::now() + Duration::from_secs(5);
     let mut alive_at = Instant::now();
     let mut got_video = false;
+    let mut idr_seen = hub.idr();
     loop {
         if stop.load(Ordering::Relaxed) {
             return Ok("Beendet am Panel oder von jemand anderem übernommen");
         }
-        if hub.idr_wanted.swap(false, Ordering::Relaxed) {
+        if hub.idr() != idr_seen {
+            idr_seen = hub.idr();
             ws::text(stream, &json!({"type": "key"}).to_string())?;
         }
         let now = Instant::now();
@@ -117,7 +134,7 @@ fn run(stream: &mut TcpStream, reader: &mut BufReader<TcpStream>, frames: &mut w
         if got_video && now >= alive_at {
             alive_at = now + Duration::from_secs(1);
             if let Some(out) = &output {
-                out.alive();
+                out.alive(id);
             }
         }
         if last_message.elapsed() > Duration::from_secs(20) {

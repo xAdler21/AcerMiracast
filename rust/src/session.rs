@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 
 use crate::hub::{Hub, log};
 use crate::media::{Pipeline, VideoSize};
-use crate::ezdisplay::Output;
+use crate::outputs::Outputs;
 
 pub struct Options {
+    /// first RTP port; every Win+K session at the same time takes the next free one (main.rs)
     pub rtp_port: u16,
     pub idle_timeout: Duration,
     /// ask the source for exactly what the projector takes and forward it unchanged
@@ -137,7 +138,11 @@ impl Rtsp {
 }
 
 pub struct Session {
+    /// id in the hub
+    pub id: u64,
     pub source_ip: IpAddr,
+    /// our UDP port for this session's RTP
+    pub rtp_port: u16,
     pub rtsp_port: u16,
     pub name: String,
     pub stop: Arc<AtomicBool>,
@@ -147,22 +152,22 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn run(&self, o: &Options, hub: Arc<Hub>, output: Option<Output>) {
+    pub fn run(&self, o: &Options, hub: Arc<Hub>, output: Option<Outputs>) {
         let pipeline: Arc<Mutex<Option<Pipeline>>> = Arc::new(Mutex::new(None));
         let rtp_stop = Arc::new(AtomicBool::new(false));
         // the previous session may still be letting go of the port
-        let mut bound = UdpSocket::bind(("0.0.0.0", o.rtp_port));
+        let mut bound = UdpSocket::bind(("0.0.0.0", self.rtp_port));
         for _ in 0..30 {
             if bound.is_ok() {
                 break;
             }
             thread::sleep(Duration::from_millis(100));
-            bound = UdpSocket::bind(("0.0.0.0", o.rtp_port));
+            bound = UdpSocket::bind(("0.0.0.0", self.rtp_port));
         }
         let rtp = match bound {
             Ok(s) => s,
             Err(e) => {
-                log(format!("RTP port {} not available: {e}", o.rtp_port));
+                log(format!("RTP port {} not available: {e}", self.rtp_port));
                 return;
             }
         };
@@ -195,7 +200,7 @@ impl Session {
         log(format!("session with '{}' ended: {packets} RTP packets, {lost} lost, {frames} video frames", self.name));
     }
 
-    fn rtsp(&self, o: &Options, hub: &Arc<Hub>, output: Option<Output>, pipeline: &Arc<Mutex<Option<Pipeline>>>) -> io::Result<()> {
+    fn rtsp(&self, o: &Options, hub: &Arc<Hub>, output: Option<Outputs>, pipeline: &Arc<Mutex<Option<Pipeline>>>) -> io::Result<()> {
         let stream = TcpStream::connect_timeout(&SocketAddr::new(self.source_ip, self.rtsp_port), Duration::from_secs(10))?;
         stream.set_read_timeout(Some(Duration::from_millis(250)))?;
         stream.set_nodelay(true)?;
@@ -209,6 +214,7 @@ impl Session {
         // we send a request now and then. Windows tears it down after ~70 s otherwise.
         let mut keepalive_every = Duration::from_secs(20);
         let mut keepalive_at = Instant::now() + keepalive_every;
+        let mut idr_seen = hub.idr();
         loop {
             if let Some(id) = &session_id {
                 if Instant::now() >= keepalive_at {
@@ -222,7 +228,8 @@ impl Session {
                 }
                 return Ok(());
             }
-            if session_id.is_some() && hub.idr_wanted.swap(false, Ordering::Relaxed) {
+            if session_id.is_some() && hub.idr() != idr_seen {
+                idr_seen = hub.idr();
                 c.request("SET_PARAMETER", &url, &[("Session", session_id.clone().unwrap())], "wfd_idr_request\r\n")?;
             }
             let Some(msg) = c.read()? else {
@@ -258,7 +265,7 @@ impl Session {
                         session_id = Some(id);
                     }
                     "PLAY" => {
-                        hub.update_session(|s| s.playing = true);
+                        hub.update_session(self.id, |s| s.playing = true);
                         log("RTSP: PLAY accepted, stream is running");
                     }
                     "TEARDOWN" => {
@@ -286,7 +293,7 @@ impl Session {
                         let value = match name.as_str() {
                             "wfd_video_formats" => video_formats(o),
                             "wfd_audio_codecs" => "LPCM 00000002 00".into(),
-                            "wfd_client_rtp_ports" => format!("RTP/AVP/UDP;unicast {} 0 mode=play", o.rtp_port),
+                            "wfd_client_rtp_ports" => format!("RTP/AVP/UDP;unicast {} 0 mode=play", self.rtp_port),
                             "wfd_connector_type" => "05".into(),
                             "wfd_idr_request_capability" => "1".into(),
                             _ => "none".into(),
@@ -313,18 +320,18 @@ impl Session {
                                 "RTSP: source chose video '{chosen}' -> {}",
                                 if output.is_none() { "panel only" } else if direct { "forwarded unchanged" } else { "re-encoded by ffmpeg" }
                             ));
-                            hub.update_session(|s| s.video = if direct { "direkt".into() } else { "umgerechnet".into() });
-                            *slot = Some(Pipeline::new(hub.clone(), output.take(), direct, &o.video, o.preview));
+                            hub.update_session(self.id, |s| s.video = if direct { "direkt".into() } else { "umgerechnet".into() });
+                            *slot = Some(Pipeline::new(self.id, hub.clone(), output.take(), direct, &o.video, o.preview));
                         }
                     }
                     match params.get("wfd_trigger_method").map(String::as_str) {
                         Some("SETUP") => {
                             let mut slot = pipeline.lock().unwrap();
                             if slot.is_none() {
-                                *slot = Some(Pipeline::new(hub.clone(), output.take(), false, &o.video, o.preview));
+                                *slot = Some(Pipeline::new(self.id, hub.clone(), output.take(), false, &o.video, o.preview));
                             }
                             drop(slot);
-                            c.request("SETUP", &url, &[("Transport", format!("RTP/AVP/UDP;unicast;client_port={}", o.rtp_port))], "")?;
+                            c.request("SETUP", &url, &[("Transport", format!("RTP/AVP/UDP;unicast;client_port={}", self.rtp_port))], "")?;
                         }
                         Some("TEARDOWN") => {
                             log("RTSP: the source asks to end the session (trigger TEARDOWN)");

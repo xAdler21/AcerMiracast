@@ -1,5 +1,6 @@
 //! AcerMiracast: Win+K (MS-MICE, Miracast over infrastructure) receiver that forwards the
-//! picture to an Acer / EZCast Pro projector, plus a web panel for projector and beacon box.
+//! picture to an Acer / EZCast Pro projector and to PCs running acermiracast-client (which
+//! answer like the projector, outputs.rs), plus a web panel for projector and beacon box.
 //!
 //!   acermiracast [--config /etc/acermiracast/config.json] [--bind 0.0.0.0] [--port 7250]
 //!                [--rtp-port 50000] [--http-port 8445] [--no-preview]
@@ -8,15 +9,17 @@
 //!   1. Windows connects to TCP 7250 and sends SOURCE_READY (friendly name, RTSP port).
 //!   2. We connect back to the source's RTSP port and negotiate Wi-Fi Display.
 //!   3. The source sends RTP/MPEG-TS (H.264) to our UDP port.
-//!   4. The H.264 goes to the projector (ezdisplay.rs), a JPEG preview to the panel.
+//!   4. The H.264 goes to the projector and the clients (outputs.rs), a JPEG preview to the panel.
 
 mod admin;
 mod audio;
+mod compose;
 mod control;
 mod ezdisplay;
 mod http;
 mod hub;
 mod media;
+mod outputs;
 mod panel;
 mod session;
 mod share;
@@ -34,6 +37,7 @@ use serde_json::Value;
 
 use hub::{Hub, SessionInfo, log};
 use media::VideoSize;
+use outputs::Outputs;
 use session::{Options, Session};
 
 #[derive(Clone, Default)]
@@ -141,12 +145,15 @@ fn set_keepalive(conn: &TcpStream) {
 
 const MICE_SOURCE_READY: u8 = 0x01;
 const MICE_STOP_PROJECTION: u8 = 0x02;
+/// Win+K sessions at the same time, each on its own RTP port (rtp_port, rtp_port + 1, ...)
+const MAX_WINK: u16 = 4;
 
 struct Mice {
     hub: Arc<Hub>,
     options: Arc<Options>,
-    output: Option<ezdisplay::Output>,
-    current: Mutex<Option<(IpAddr, Arc<AtomicBool>)>>,
+    outputs: Outputs,
+    /// running Win+K sessions: source address, RTP port, stop flag
+    current: Mutex<Vec<(IpAddr, u16, Arc<AtomicBool>)>>,
 }
 
 impl Mice {
@@ -214,38 +221,54 @@ impl Mice {
             }
             MICE_STOP_PROJECTION => {
                 log(format!("MICE {ip}: STOP_PROJECTION from '{name}'"));
-                if let Some((owner, stop)) = self.current.lock().unwrap().as_ref() {
-                    if *owner == ip {
-                        stop.store(true, Ordering::Relaxed);
-                    }
+                for (_, _, stop) in self.current.lock().unwrap().iter().filter(|(owner, _, _)| *owner == ip) {
+                    stop.store(true, Ordering::Relaxed);
                 }
             }
             other => log(format!("MICE {ip}: command 0x{other:02x} ignored")),
         }
     }
 
-    /// Connects to the source's RTSP port and runs the session; false if one is running.
+    /// Connects to the source's RTSP port and runs the session; false if this source already
+    /// projects or every RTP port is taken.
     fn start_session(self: Arc<Self>, ip: IpAddr, port: u16, name: String, shown_ip: String, punch: Option<SocketAddr>) -> bool {
+        let stop = Arc::new(AtomicBool::new(false));
+        let rtp_port = {
+            let mut current = self.current.lock().unwrap();
+            if current.iter().any(|(owner, _, _)| *owner == ip) {
+                log(format!("'{name}' from {ip} already projects, ignoring"));
+                return false;
+            }
+            // Wi-Fi Direct: the box forwards only the first port
+            let ports = if punch.is_some() { 1 } else { MAX_WINK };
+            let base = self.options.rtp_port;
+            let Some(free) = (base..base + ports).find(|p| current.iter().all(|(_, q, _)| q != p)) else {
+                log(format!("no free RTP port, ignoring '{name}'"));
+                return false;
+            };
+            current.push((ip, free, stop.clone()));
+            free
+        };
         let info = SessionInfo {
+            id: 0,
             source: name.clone(),
             ip: shown_ip,
             playing: false,
             started: Instant::now(),
             frames: 0,
             video: String::new(),
+            targets: None,
+            background: false,
         };
-        let stop = Arc::new(AtomicBool::new(false));
-        if let Err(busy) = self.hub.begin_session(info, stop.clone()) {
-            log(format!("busy with '{busy}', ignoring '{name}'"));
-            return false;
-        }
-        *self.current.lock().unwrap() = Some((ip, stop.clone()));
+        let id = self.hub.begin_session(info, stop.clone());
+        self.outputs.refresh();
         thread::spawn(move || {
-            log(format!("session start: '{name}' from {ip}"));
-            let session = Session { source_ip: ip, rtsp_port: port, name, stop, punch };
-            session.run(&self.options, self.hub.clone(), self.output.clone());
-            *self.current.lock().unwrap() = None;
-            self.hub.end_session();
+            log(format!("session start: '{name}' from {ip}, RTP port {rtp_port}"));
+            let session = Session { id, source_ip: ip, rtp_port, rtsp_port: port, name, stop, punch };
+            session.run(&self.options, self.hub.clone(), Some(self.outputs.clone()));
+            self.current.lock().unwrap().retain(|(_, p, _)| *p != rtp_port);
+            self.hub.end_session(id);
+            self.outputs.refresh();
         });
         true
     }
@@ -268,8 +291,8 @@ fn wifi_direct(mice: Arc<Mice>, box_host: String, rtp_port: u16) {
     let mut last: Option<(String, Instant)> = None;
     loop {
         thread::sleep(Duration::from_secs(2));
-        if mice.hub.session().is_some() {
-            continue;
+        if mice.current.lock().unwrap().iter().any(|(_, p, _)| *p == rtp_port) {
+            continue; // the box forwards only the first RTP port
         }
         let status = http::request("GET", &format!("http://{box_host}/p2p.json"), b"", "", Duration::from_secs(3))
             .ok()
@@ -298,7 +321,7 @@ fn main() {
 
     let use_projector = config.picture_output == "ezdisplay" && !config.projector_host.is_empty();
     let standby = Arc::new(Mutex::new(None));
-    let output = use_projector.then(|| {
+    let projector = use_projector.then(|| {
         let stream_host = if config.projector_stream_host.is_empty() {
             config.projector_host.clone()
         } else {
@@ -316,11 +339,25 @@ fn main() {
                 name: config.room_name.clone(),
                 select_input: config.select_input,
                 standby: standby.clone(),
+                label: "projector".into(),
             },
             hub.clone(),
         )
     });
-    if use_projector && config.standby {
+    // clients answer like the projector; host and stream_host are filled in per client
+    let template = ezdisplay::Settings {
+        host: String::new(),
+        stream_host: String::new(),
+        width: config.video_width,
+        height: config.video_height,
+        name: config.room_name.clone(),
+        select_input: false,
+        standby: standby.clone(),
+        label: String::new(),
+    };
+    let projector_name = if config.projector_model.is_empty() { "Beamer".to_string() } else { config.projector_model.clone() };
+    let outputs = Outputs::new(hub.clone(), template, config.video_fps, projector.clone().map(|p| (projector_name, p, config.standby)));
+    if config.standby {
         let (w, h, room, font) = (config.video_width, config.video_height, config.room_name.clone(), config.standby_font.clone());
         thread::spawn(move || match ezdisplay::render_standby(w, h, &room, &font) {
             Ok(frame) => {
@@ -343,13 +380,13 @@ fn main() {
     let options = Arc::new(Options {
         rtp_port: a.rtp_port,
         idle_timeout: Duration::from_secs(70),
-        passthrough: passthrough && use_projector,
+        passthrough,
         video: VideoSize { width: config.video_width, height: config.video_height, fps: config.video_fps },
         preview: a.preview.then_some((5, 960)),
     });
 
     if a.http_port != 0 {
-        let monitor = panel::Monitor::start(config.clone(), hub.clone(), output.clone());
+        let monitor = panel::Monitor::start(config.clone(), hub.clone(), projector, outputs.clone());
         let share = share::ShareOptions {
             video: VideoSize { width: config.video_width, height: config.video_height, fps: config.video_fps },
             preview: options.preview,
@@ -361,7 +398,7 @@ fn main() {
         log(format!("web panel on http://{}:{}/", a.bind, a.http_port));
     }
 
-    let mice = Arc::new(Mice { hub, options, output, current: Mutex::new(None) });
+    let mice = Arc::new(Mice { hub, options, outputs, current: Mutex::new(Vec::new()) });
     if config.wifi_direct && !config.beacon_host.is_empty() {
         let (mice, host, port) = (mice.clone(), config.beacon_host.clone(), a.rtp_port);
         thread::spawn(move || wifi_direct(mice, host, port));

@@ -5,6 +5,9 @@
 # .../releases/latest/download/<name>:
 #   acermiracast.tar.gz   program (static musl binary, panel built in), installer, unit, defaults
 #   latest.json           {name, version, file, folder, sha256, size, built, install}
+# and the client for PCs (README, "Client"), not used by the hub:
+#   acermiracast-client-linux          static binary
+#   acermiracast-client-windows.zip    acermiracast-client.exe and install.ps1
 
 name: Release
 
@@ -23,6 +26,9 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      created: ${{ steps.version.outputs.skip != 'true' }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -71,6 +77,7 @@ jobs:
           cp deploy/vm/install.sh deploy/vm/acermiracast.service deploy/vm/config.json VERSION "dist/$name/"
           sed -i 's/\r$//' "dist/$name/install.sh" "dist/$name/acermiracast.service"
           tar -C dist -czf "dist/$file" "$name"
+          install -m 755 rust/target/x86_64-unknown-linux-musl/release/acermiracast-client dist/acermiracast-client-linux
           cat > dist/latest.json <<EOF
           {
             "name": "acermiracast",
@@ -89,5 +96,30 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         run: |
           version=${{ steps.version.outputs.version }}
-          gh release create "v$version" dist/acermiracast.tar.gz dist/latest.json \
+          gh release create "v$version" dist/acermiracast.tar.gz dist/latest.json dist/acermiracast-client-linux \
             --target "$GITHUB_SHA" --title "AcerMiracast $version" --generate-notes --latest
+
+  client-windows:
+    needs: release
+    if: needs.release.outputs.created == 'true'
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Build
+        working-directory: rust
+        run: cargo build --release --bin acermiracast-client
+
+      - name: Publish
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory client | Out-Null
+          Copy-Item rust/target/release/acermiracast-client.exe, deploy/client/install.ps1 client/
+          Compress-Archive client/* acermiracast-client-windows.zip
+          gh release upload "v${{ needs.release.outputs.version }}" acermiracast-client-windows.zip

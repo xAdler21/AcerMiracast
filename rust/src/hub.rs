@@ -1,6 +1,6 @@
-//! State shared between the session, the projector output and the web panel.
+//! State shared between the session, the picture outputs and the web panel.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,14 +10,20 @@ pub fn log(text: impl AsRef<str>) {
     println!("{}", text.as_ref());
 }
 
+/// One presentation: a Win+K session or a sender on /api/share.
 #[derive(Clone)]
 pub struct SessionInfo {
+    pub id: u64,
     pub source: String,
     pub ip: String,
     pub playing: bool,
     pub started: Instant,
     pub frames: u64,
     pub video: String,
+    /// output ids (outputs.rs); None = the default outputs
+    pub targets: Option<Vec<String>>,
+    /// shown on an output only while nobody else presents there
+    pub background: bool,
 }
 
 /// Another presenter (EZCast / eDisplay app) who asks the projector for the screen; the
@@ -29,18 +35,25 @@ pub struct Guest {
     pub fullscreen: bool,
 }
 
+struct Entry {
+    info: SessionInfo,
+    /// set to end the session (from the panel, or taken over)
+    stop: Arc<AtomicBool>,
+    /// newest preview JPEG and its serial number
+    frame: (u64, Option<Arc<Vec<u8>>>),
+}
+
 pub struct Hub {
     guests: Mutex<Vec<Guest>>,
-    frame: Mutex<(u64, Option<Arc<Vec<u8>>>)>,
+    /// running presentations, oldest first
+    sessions: Mutex<Vec<Entry>>,
+    /// a new preview frame, or a session ended
     cond: Condvar,
-    session: Mutex<Option<SessionInfo>>,
-    /// set to end the running session (Win+K or screen sharing from the panel)
-    session_stop: Mutex<Option<Arc<AtomicBool>>>,
-    output: Mutex<String>,
-    /// Set by the projector output when it needs a key frame; the running source (RTSP loop
-    /// or the browser) is asked for one.
-    pub idr_wanted: AtomicBool,
-    /// sound of the running session
+    next_id: AtomicU64,
+    /// Raised by a picture output that needs a key frame; every running source compares it with
+    /// the value it saw last and asks its sender for one.
+    idr: AtomicU64,
+    /// sound of the running sessions
     pub audio: AudioSink,
 }
 
@@ -48,89 +61,67 @@ impl Hub {
     pub fn new(audio_target: &str) -> Arc<Hub> {
         Arc::new(Hub {
             guests: Mutex::new(Vec::new()),
-            frame: Mutex::new((0, None)),
+            sessions: Mutex::new(Vec::new()),
             cond: Condvar::new(),
-            session: Mutex::new(None),
-            session_stop: Mutex::new(None),
-            output: Mutex::new(String::new()),
-            idr_wanted: AtomicBool::new(false),
+            next_id: AtomicU64::new(1),
+            idr: AtomicU64::new(0),
             audio: AudioSink::new(audio_target),
         })
     }
 
     // -- preview frames (JPEG) for the panel ---------------------------------------------------
-    pub fn publish(&self, jpeg: Vec<u8>) {
-        let mut g = self.frame.lock().unwrap();
-        g.0 += 1;
-        g.1 = Some(Arc::new(jpeg));
-        self.cond.notify_all();
-        drop(g);
-        self.update_session(|s| s.frames += 1);
+    pub fn publish(&self, id: u64, jpeg: Vec<u8>) {
+        let mut g = self.sessions.lock().unwrap();
+        if let Some(e) = g.iter_mut().find(|e| e.info.id == id) {
+            e.frame = (e.frame.0 + 1, Some(Arc::new(jpeg)));
+            e.info.frames += 1;
+            self.cond.notify_all();
+        }
     }
 
-    pub fn clear_frame(&self) {
-        let mut g = self.frame.lock().unwrap();
-        g.0 += 1;
-        g.1 = None;
-        self.cond.notify_all();
-    }
-
-    pub fn wait_frame(&self, last: u64, timeout: Duration) -> (u64, Option<Arc<Vec<u8>>>) {
-        let mut g = self.frame.lock().unwrap();
-        if g.0 == last {
+    /// Newest frame of session `id` (None: the oldest session) once its serial differs from
+    /// `last`, or after `timeout`; None once that session is gone.
+    pub fn wait_frame(&self, id: Option<u64>, last: u64, timeout: Duration) -> Option<(u64, Option<Arc<Vec<u8>>>)> {
+        let pick = |g: &Vec<Entry>| g.iter().find(|e| id.is_none_or(|id| e.info.id == id)).map(|e| e.frame.clone());
+        let mut g = self.sessions.lock().unwrap();
+        if !pick(&g).is_some_and(|f| f.0 != last) {
             g = self.cond.wait_timeout(g, timeout).unwrap().0;
         }
-        (g.0, g.1.clone())
+        pick(&g)
     }
 
-    // -- session --------------------------------------------------------------------------------
-    pub fn session(&self) -> Option<SessionInfo> {
-        self.session.lock().unwrap().clone()
+    // -- sessions -------------------------------------------------------------------------------
+    pub fn sessions(&self) -> Vec<SessionInfo> {
+        self.sessions.lock().unwrap().iter().map(|e| e.info.clone()).collect()
     }
 
-    /// Claims the receiver for a new session; Err(name of the current source) if one is running.
-    /// `stop` is set when somebody ends the session from the panel.
-    pub fn begin_session(&self, info: SessionInfo, stop: Arc<AtomicBool>) -> Result<(), String> {
-        let mut g = self.session.lock().unwrap();
-        if let Some(s) = g.as_ref() {
-            return Err(s.source.clone());
+    pub fn session(&self, id: u64) -> Option<SessionInfo> {
+        self.sessions.lock().unwrap().iter().find(|e| e.info.id == id).map(|e| e.info.clone())
+    }
+
+    /// Adds a session (its id is filled in) and returns its id; `stop` is set to end it.
+    pub fn begin_session(&self, mut info: SessionInfo, stop: Arc<AtomicBool>) -> u64 {
+        info.id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = info.id;
+        self.sessions.lock().unwrap().push(Entry { info, stop, frame: (0, None) });
+        id
+    }
+
+    pub fn end_session(&self, id: u64) {
+        self.sessions.lock().unwrap().retain(|e| e.info.id != id);
+        self.cond.notify_all();
+    }
+
+    /// Asks a session to end; false if it does not run.
+    pub fn stop_session(&self, id: u64) -> bool {
+        let g = self.sessions.lock().unwrap();
+        g.iter().find(|e| e.info.id == id).map(|e| e.stop.store(true, Ordering::Relaxed)).is_some()
+    }
+
+    pub fn update_session(&self, id: u64, f: impl FnOnce(&mut SessionInfo)) {
+        if let Some(e) = self.sessions.lock().unwrap().iter_mut().find(|e| e.info.id == id) {
+            f(&mut e.info);
         }
-        *g = Some(info);
-        *self.session_stop.lock().unwrap() = Some(stop);
-        self.idr_wanted.store(false, Ordering::Relaxed);
-        Ok(())
-    }
-
-    pub fn end_session(&self) {
-        *self.session.lock().unwrap() = None;
-        *self.session_stop.lock().unwrap() = None;
-        self.clear_frame();
-    }
-
-    /// Asks the running session to end; false if none runs.
-    pub fn stop_session(&self) -> bool {
-        match self.session_stop.lock().unwrap().as_ref() {
-            Some(stop) => {
-                stop.store(true, Ordering::Relaxed);
-                true
-            }
-            None => false,
-        }
-    }
-
-    pub fn update_session(&self, f: impl FnOnce(&mut SessionInfo)) {
-        if let Some(s) = self.session.lock().unwrap().as_mut() {
-            f(s);
-        }
-    }
-
-    // -- projector output state, shown in the panel -----------------------------------------
-    pub fn set_output(&self, text: impl Into<String>) {
-        *self.output.lock().unwrap() = text.into();
-    }
-
-    pub fn output(&self) -> String {
-        self.output.lock().unwrap().clone()
     }
 
     // -- presenters waiting for the projector -------------------------------------------------
@@ -149,6 +140,11 @@ impl Hub {
     }
 
     pub fn request_idr(&self) {
-        self.idr_wanted.store(true, Ordering::Relaxed);
+        self.idr.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Compare with the value seen last: a change means some output wants a key frame.
+    pub fn idr(&self) -> u64 {
+        self.idr.load(Ordering::Relaxed)
     }
 }

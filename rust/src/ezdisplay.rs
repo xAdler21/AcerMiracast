@@ -96,6 +96,8 @@ pub struct Settings {
     pub select_input: bool,
     /// picture shown while nobody projects (one H.264 key frame), filled in at start-up
     pub standby: Arc<Mutex<Option<Vec<u8>>>>,
+    /// name in the log: "projector" or "client <name>"
+    pub label: String,
 }
 
 /// Renders the standby picture with ffmpeg as one H.264 key frame (CBP, with SPS/PPS).
@@ -150,15 +152,23 @@ const CMD_VOLUME: u32 = 8;
 pub struct Output {
     tx: SyncSender<Msg>,
     overflow: Arc<AtomicBool>,
+    state: Arc<Mutex<String>>,
 }
 
 impl Output {
     pub fn start(settings: Settings, hub: Arc<Hub>) -> Output {
         let (tx, rx) = mpsc::sync_channel(90);
         let overflow = Arc::new(AtomicBool::new(false));
-        let worker = Worker::new(settings, hub, overflow.clone());
+        let state = Arc::new(Mutex::new(String::new()));
+        let worker = Worker::new(settings, hub, overflow.clone(), state.clone());
         thread::spawn(move || worker.run(rx));
-        Output { tx, overflow }
+        Output { tx, overflow, state }
+    }
+
+    /// What it shows, for the panel: "Bild vom Laptop", "Wartebild", "verbindet …", "Fehler: …"
+    /// or "" (not connected).
+    pub fn state(&self) -> String {
+        self.state.lock().unwrap().clone()
     }
 
     pub fn send_video(&self, unit: Vec<u8>, key: bool) {
@@ -171,8 +181,14 @@ impl Output {
         let _ = self.tx.try_send(Msg::Alive);
     }
 
+    /// Nothing to show any more: the standby picture, or let go of the device if there is none.
     pub fn session_ended(&self) {
-        let _ = self.tx.send(Msg::End);
+        let _ = self.tx.try_send(Msg::End); // a full queue: the standby picture follows after 3 s anyway
+    }
+
+    /// The next frames come from another source: start again at its next key frame.
+    pub fn restart(&self) {
+        self.overflow.store(true, Ordering::Relaxed);
     }
 
     pub fn remote(&self, what: Remote) -> Result<(), String> {
@@ -208,6 +224,7 @@ struct Worker {
     s: Settings,
     hub: Arc<Hub>,
     overflow: Arc<AtomicBool>,
+    state: Arc<Mutex<String>>,
     conn: Option<Connection>,
     need_key: bool,
     failures: u32,
@@ -220,12 +237,20 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(s: Settings, hub: Arc<Hub>, overflow: Arc<AtomicBool>) -> Worker {
+    fn new(s: Settings, hub: Arc<Hub>, overflow: Arc<AtomicBool>, state: Arc<Mutex<String>>) -> Worker {
         let now = Instant::now();
         Worker {
-            s, hub, overflow, conn: None, need_key: true, failures: 0, retry_at: now, mode: Mode::Standby,
+            s, hub, overflow, state, conn: None, need_key: true, failures: 0, retry_at: now, mode: Mode::Standby,
             shown: false, in_session: false, last_video: now, next_standby: now,
         }
+    }
+
+    fn log(&self, text: impl AsRef<str>) {
+        log(format!("{}: {}", self.s.label, text.as_ref()));
+    }
+
+    fn set_state(&self, text: impl Into<String>) {
+        *self.state.lock().unwrap() = text.into();
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
@@ -243,12 +268,16 @@ impl Worker {
                 }
                 Ok(Msg::End) => {
                     if let Some(c) = &self.conn {
-                        log(format!("projector: session ended after {} frames on this connection", c.sent));
+                        self.log(format!("session ended after {} frames on this connection", c.sent));
                     }
                     self.in_session = false;
                     self.failures = 0;
                     self.retry_at = Instant::now();
-                    self.hub.set_output("");
+                    if self.s.standby.lock().unwrap().is_none() {
+                        // nothing to show: let go, the client closes its window
+                        self.conn = None;
+                        self.set_state("");
+                    }
                 }
                 Ok(Msg::Remote(what, reply)) => {
                     let _ = reply.send(self.remote(what));
@@ -298,8 +327,8 @@ impl Worker {
         // Every attempt makes the projector show "processing signal": back off, 15 s .. 2 min.
         let wait = (15u64 << (self.failures - 1).min(3)).min(120);
         self.retry_at = Instant::now() + Duration::from_secs(wait);
-        log(format!("projector: {why}; next attempt in {wait} s"));
-        self.hub.set_output(format!("Fehler: {why}, neuer Versuch in {wait} s"));
+        self.log(format!("{why}; next attempt in {wait} s"));
+        self.set_state(format!("Fehler: {why}, neuer Versuch in {wait} s"));
     }
 
     fn send(&mut self, unit: Vec<u8>, key: bool, mode: Mode) {
@@ -311,7 +340,7 @@ impl Worker {
                 self.retry_at = Instant::now() + Duration::from_secs(30);
                 return;
             }
-            self.hub.set_output("verbindet …");
+            self.set_state("verbindet …");
             match self.connect(mode == Mode::Live && self.s.select_input) {
                 Ok(c) => self.conn = Some(c),
                 Err(e) => {
@@ -324,10 +353,11 @@ impl Worker {
         let control_lost = c.control.as_ref().is_some_and(|ctl| !ctl.poll());
         if !c.alive.load(Ordering::Relaxed) || control_lost {
             let what = if control_lost { "control connection closed" } else { "projector closed the connection" };
-            if c.sent == 0 {
+            let sent = c.sent;
+            if sent == 0 {
                 self.fail(what);
             } else {
-                log(format!("projector: {what} after {} frames, reconnecting", c.sent));
+                self.log(format!("{what} after {sent} frames, reconnecting"));
                 self.conn = None;
                 self.retry_at = Instant::now() + Duration::from_secs(2);
             }
@@ -363,22 +393,23 @@ impl Worker {
         let data = video(c.seq, &unit, self.s.width, self.s.height);
         let written = c.writer.lock().unwrap().write_all(&data);
         if let Err(e) = written {
-            log(format!("projector: send failed: {e}"));
+            self.log(format!("send failed: {e}"));
             self.conn = None;
             self.retry_at = Instant::now() + Duration::from_secs(2);
             return;
         }
         c.seq = c.seq.wrapping_add(1);
         c.sent += 1;
+        let sent = c.sent;
         if !self.shown {
             self.shown = true;
             self.failures = 0;
-            let what = if mode == Mode::Live { "Bild vom Laptop" } else { "Wartebild" };
-            log(format!("projector: showing the {}", if mode == Mode::Live { "laptop picture" } else { "standby picture" }));
-            self.hub.set_output(what);
+            let what = if mode == Mode::Live { "Präsentation" } else { "Wartebild" };
+            self.log(format!("showing the {}", if mode == Mode::Live { "laptop picture" } else { "standby picture" }));
+            self.set_state(what);
         }
-        if mode == Mode::Live && (c.sent % 1800 == 0) {
-            log(format!("projector: {} frames sent on this connection", c.sent));
+        if mode == Mode::Live && (sent % 1800 == 0) {
+            self.log(format!("{sent} frames sent on this connection"));
         }
     }
 
@@ -405,11 +436,11 @@ impl Worker {
             match http::acer_post(&host, "/form/home_cgi", "QueryControl") {
                 Ok(state) if state.get("displaysrc").map(String::as_str) == Some("33") => {}
                 Ok(_) => {
-                    log("projector: switching to the LAN/WiFi input");
+                    self.log("switching to the LAN/WiFi input");
                     let _ = http::acer_post(&host, "/form/control_cgi", "src=33");
                     thread::sleep(Duration::from_secs(2));
                 }
-                Err(e) => log(format!("projector: web interface not reachable: {e}")),
+                Err(e) => self.log(format!("web interface not reachable: {e}")),
             }
         }
 
@@ -417,7 +448,7 @@ impl Worker {
         let mut control = match Control::open(&stream_host, &self.s.name, self.hub.clone()) {
             Ok(c) => Some(c),
             Err(e) => {
-                log(format!("projector: control channel failed: {e}"));
+                self.log(format!("control channel failed: {e}"));
                 None
             }
         };
@@ -447,8 +478,8 @@ impl Worker {
         let state = Arc::new(AtomicU32::new(STATE_WAITING));
         let writer = Arc::new(Mutex::new(stream.try_clone()?));
         {
-            let (alive, state, hub) = (alive.clone(), state.clone(), self.hub.clone());
-            thread::spawn(move || read_loop(stream, alive, state, hub));
+            let (alive, state, hub, label) = (alive.clone(), state.clone(), self.hub.clone(), self.s.label.clone());
+            thread::spawn(move || read_loop(stream, alive, state, hub, label));
         }
         {
             let (alive, writer) = (alive.clone(), writer.clone());
@@ -462,7 +493,7 @@ impl Worker {
                 }
             });
         }
-        log(format!("projector: connected to {stream_host}:{PORT}, stream requested"));
+        self.log(format!("connected to {stream_host}:{PORT}, stream requested"));
         self.need_key = true;
         self.hub.request_idr();
         Ok(Connection { control, writer, alive, state, seq: 0, sent: 0 })
@@ -491,37 +522,37 @@ impl Worker {
         greeting.extend_from_slice(USER.as_bytes());
         greeting.push(0);
         match ask(&greeting, b":3:") {
-            Some(a) => log(format!("projector: found {}", String::from_utf8_lossy(&a).trim_end_matches('\0'))),
-            None => log("projector: no answer to the UDP greeting"),
+            Some(a) => self.log(format!("found {}", String::from_utf8_lossy(&a).trim_end_matches('\0'))),
+            None => self.log("no answer to the UDP greeting"),
         }
         let mut mirror = udp_text(34, &self.s.name);
         mirror.push(0);
         mirror.extend(mirror_request());
         match ask(&mirror, b":34\0").map(|a| parse_size(&a)) {
             Some(Some((w, h))) => {
-                log(format!("projector: mirror request answered, picture size {w}x{h}"));
+                self.log(format!("mirror request answered, picture size {w}x{h}"));
                 if (w, h) != (self.s.width, self.s.height) {
-                    log(format!("projector: it asks for {w}x{h} but the video is {}x{}", self.s.width, self.s.height));
+                    self.log(format!("it asks for {w}x{h} but the video is {}x{}", self.s.width, self.s.height));
                 }
             }
-            Some(None) => log("projector: mirror request answered without a size"),
-            None => log("projector: no answer to the mirror request"),
+            Some(None) => self.log("mirror request answered without a size"),
+            None => self.log("no answer to the mirror request"),
         }
     }
 }
 
-fn read_loop(mut stream: TcpStream, alive: Arc<AtomicBool>, state: Arc<AtomicU32>, hub: Arc<Hub>) {
+fn read_loop(mut stream: TcpStream, alive: Arc<AtomicBool>, state: Arc<AtomicU32>, hub: Arc<Hub>, label: String) {
     let mut head = [0u8; 8];
     while alive.load(Ordering::Relaxed) {
         if let Err(e) = stream.read_exact(&mut head) {
             if alive.swap(false, Ordering::Relaxed) {
-                log(format!("projector: connection closed ({e})"));
+                log(format!("{label}: connection closed ({e})"));
             }
             return;
         }
         let length = u32::from_le_bytes(head[4..8].try_into().unwrap()) as usize;
         if length > 1 << 20 {
-            log("projector: unexpected data, closing");
+            log(format!("{label}: unexpected data, closing"));
             alive.store(false, Ordering::Relaxed);
             return;
         }
@@ -532,18 +563,18 @@ fn read_loop(mut stream: TcpStream, alive: Arc<AtomicBool>, state: Arc<AtomicU32
         }
         let w: Vec<u32> = body.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
         let shown: Vec<String> = w.iter().take(6).map(|v| format!("{v:x}")).collect();
-        log(format!("projector: message {}", shown.join(" ")));
+        log(format!("{label}: message {}", shown.join(" ")));
         match w.first() {
             Some(&CMD_REQUEST_STREAM) if w.len() >= 6 => {
                 let ok = w[5] == 1;
                 state.store(if ok { STATE_ALLOWED } else { STATE_DENIED }, Ordering::Relaxed);
-                log(format!("projector: stream request {}", if ok { "accepted" } else { "DENIED" }));
+                log(format!("{label}: stream request {}", if ok { "accepted" } else { "DENIED" }));
                 if ok {
                     hub.request_idr();
                 }
             }
             Some(&CMD_NOTIFICATION) if w.len() >= 3 && (w[2] == 2 || w[2] == 4) => {
-                log("projector: asks to stop the stream");
+                log(format!("{label}: asks to stop the stream"));
                 state.store(STATE_DENIED, Ordering::Relaxed);
             }
             _ => {}

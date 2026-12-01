@@ -11,11 +11,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
-use crate::ezdisplay::Output;
+use crate::outputs::Outputs;
 use crate::hub::{Hub, log};
 use crate::audio::wfd_lpcm;
 use crate::ts::{AccessUnits, AudSplitter, Es, TsDemux, clamp_sps_level};
 
+#[derive(Clone, Copy)]
 pub struct VideoSize {
     pub width: u32,
     pub height: u32,
@@ -72,10 +73,12 @@ fn spawn(args: Vec<String>) -> Option<Child> {
 }
 
 pub struct Pipeline {
+    /// the session (hub.rs) this picture belongs to
+    id: u64,
     hub: Arc<Hub>,
     demux: TsDemux,
     units: AccessUnits,
-    output: Option<Output>,
+    output: Option<Outputs>,
     passthrough: bool,
     preview: Option<(Child, Feeder)>,
     transcoder: Option<(Child, Feeder)>,
@@ -85,19 +88,20 @@ pub struct Pipeline {
 
 impl Pipeline {
     /// Win+K: MPEG-TS in.
-    pub fn new(hub: Arc<Hub>, output: Option<Output>, passthrough: bool, size: &VideoSize, preview: Option<(u32, u32)>) -> Pipeline {
-        Self::build(hub, output, passthrough, size, preview, false)
+    pub fn new(id: u64, hub: Arc<Hub>, output: Option<Outputs>, passthrough: bool, size: &VideoSize, preview: Option<(u32, u32)>) -> Pipeline {
+        Self::build(id, hub, output, passthrough, size, preview, false)
     }
 
     /// Screen sharing from the panel: H.264 access units in, already in the projector's format.
-    pub fn new_h264(hub: Arc<Hub>, output: Option<Output>, size: &VideoSize, preview: Option<(u32, u32)>) -> Pipeline {
-        Self::build(hub, output, true, size, preview, true)
+    pub fn new_h264(id: u64, hub: Arc<Hub>, output: Option<Outputs>, size: &VideoSize, preview: Option<(u32, u32)>) -> Pipeline {
+        Self::build(id, hub, output, true, size, preview, true)
     }
 
-    fn build(hub: Arc<Hub>, output: Option<Output>, passthrough: bool, size: &VideoSize, preview: Option<(u32, u32)>,
+    fn build(id: u64, hub: Arc<Hub>, output: Option<Outputs>, passthrough: bool, size: &VideoSize, preview: Option<(u32, u32)>,
              raw_h264: bool) -> Pipeline {
         let frames = Arc::new(AtomicU64::new(0));
         let mut p = Pipeline {
+            id,
             hub: hub.clone(),
             demux: TsDemux::default(),
             units: AccessUnits::default(),
@@ -119,7 +123,7 @@ impl Pipeline {
                 let stdout = child.stdout.take().unwrap();
                 let feeder = Feeder::new(child.stdin.take().unwrap());
                 let hub = hub.clone();
-                thread::spawn(move || read_jpegs(stdout, hub));
+                thread::spawn(move || read_jpegs(stdout, hub, id));
                 p.preview = Some((child, feeder));
             }
         }
@@ -150,7 +154,7 @@ impl Pipeline {
                         }
                         split.feed(&buf[..n], &mut |au| {
                             if let Some(unit) = units.build(au) {
-                                out.send_video(unit.data, unit.key);
+                                out.send_video(id, unit.data, unit.key);
                             }
                         });
                     }
@@ -169,14 +173,14 @@ impl Pipeline {
         if let Some((_, f)) = &self.transcoder {
             f.feed(ts);
         }
-        let (units, frames, output, passthrough) = (&mut self.units, &self.frames, &self.output, self.passthrough);
+        let (units, frames, output, passthrough, id) = (&mut self.units, &self.frames, &self.output, self.passthrough, self.id);
         let (hub, audio_seen) = (&self.hub, &mut self.audio_seen);
         self.demux.feed(ts, &mut |es| match es {
             Es::Video(es) => {
                 frames.fetch_add(1, Ordering::Relaxed);
                 if passthrough {
                     if let (Some(out), Some(unit)) = (output, units.build(es)) {
-                        out.send_video(unit.data, unit.key);
+                        out.send_video(id, unit.data, unit.key);
                     }
                 }
             }
@@ -202,7 +206,7 @@ impl Pipeline {
         }
         self.frames.fetch_add(1, Ordering::Relaxed);
         if let (Some(out), Some(unit)) = (&self.output, self.units.build(au)) {
-            out.send_video(unit.data, unit.key);
+            out.send_video(self.id, unit.data, unit.key);
         }
     }
 }
@@ -217,13 +221,10 @@ impl Drop for Pipeline {
                 let _ = child.wait();
             }
         }
-        if let Some(out) = &self.output {
-            out.session_ended();
-        }
     }
 }
 
-fn read_jpegs(mut stdout: impl Read, hub: Arc<Hub>) {
+fn read_jpegs(mut stdout: impl Read, hub: Arc<Hub>, id: u64) {
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = vec![0u8; 65536];
     while let Ok(n) = stdout.read(&mut chunk) {
@@ -241,7 +242,7 @@ fn read_jpegs(mut stdout: impl Read, hub: Arc<Hub>) {
                 break;
             };
             let end = start + 2 + end + 2;
-            hub.publish(buf[start..end].to_vec());
+            hub.publish(id, buf[start..end].to_vec());
             buf.drain(..end);
         }
     }

@@ -5,12 +5,14 @@
 //!   GET  /wall             the open panel for a wall tablet: no link to /admin, no screen sharing, box status
 //!   GET  /api/status       everything the panel shows, as JSON
 //!   GET  /api/audio        sound level of the running session
-//!   GET  /api/share        WebSocket: screen sharing from the browser (share.rs)
+//!   GET  /api/share        WebSocket: screen sharing from the browser or a program (share.rs)
+//!   GET  /api/outputs      the outputs (projector, clients) and who is shown on each (outputs.rs)
 //!   GET  /api/state        the short state for home automation (power, input, hide, freeze, presenter)
 //!   POST /api/projector    {"action": "power", "value": "on"|"off"|"toggle"} | {"action": "input", "value": "hdmi1"|"33"}
 //!                          {"action": "hide"|"freeze", "value": "on"|"off"|"toggle"} and the panel's own actions
-//!   GET  /stream           live picture of the running session (MJPEG)
-//!   GET  /frame.jpg        newest frame
+//!   POST /api/client       {"id", "name", "standby", "default"}: acermiracast-client checks in (outputs.rs), every 10 s
+//!   GET  /stream?id=7      live picture of a session (MJPEG); without id the oldest session
+//!   GET  /frame.jpg?id=7   newest frame
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -23,6 +25,7 @@ use serde_json::{Value, json};
 use crate::Config;
 use crate::admin;
 use crate::ezdisplay::{Output, Remote};
+use crate::outputs::{CheckIn, Outputs};
 use crate::share::{self, ShareOptions};
 use crate::http::{self, acer_post};
 use crate::hub::{Hub, log};
@@ -109,7 +112,10 @@ struct State {
 pub struct Monitor {
     config: Config,
     hub: Arc<Hub>,
+    /// the projector, for the actions through its connection (keys, volume, presenters)
     output: Option<Output>,
+    /// every target of the picture: projector and clients
+    outputs: Outputs,
     state: Mutex<State>,
     admin: Mutex<Value>,
     poke: (Mutex<bool>, Condvar),
@@ -117,9 +123,10 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    pub fn start(config: Config, hub: Arc<Hub>, output: Option<Output>) -> Arc<Monitor> {
+    pub fn start(config: Config, hub: Arc<Hub>, output: Option<Output>, outputs: Outputs) -> Arc<Monitor> {
         let m = Arc::new(Monitor {
             output,
+            outputs,
             admin: Mutex::new(Value::Null),
             admin_poke: (Mutex::new(false), Condvar::new()),
             state: Mutex::new(State {
@@ -163,7 +170,20 @@ impl Monitor {
             return self.set_p2p_mode(value);
         }
         if action == "session_stop" {
-            return if self.hub.stop_session() { Ok(Value::Null) } else { Err("Gerade zeigt niemand".into()) };
+            let id = value.parse().unwrap_or(0);
+            return if self.hub.stop_session(id) { Ok(Value::Null) } else { Err("Diese Übertragung läuft nicht mehr".into()) };
+        }
+        if action == "session_targets" {
+            let id: u64 = value.parse().unwrap_or(0);
+            let list: Vec<String> = fields["targets"].as_array().ok_or("Ziele fehlen")?
+                .iter().filter_map(Value::as_str).take(16).map(String::from).collect();
+            self.hub.session(id).ok_or("Diese Übertragung läuft nicht mehr")?;
+            self.hub.update_session(id, |s| s.targets = Some(list));
+            self.outputs.refresh();
+            return Ok(Value::Null);
+        }
+        if action == "output_default" {
+            return self.outputs.set_default(value, fields["on"] == true).map(|_| Value::Null);
         }
         if action == "audio_target" {
             return self.hub.audio.set_target(value).map(|_| Value::Null);
@@ -209,7 +229,7 @@ impl Monitor {
         if host.is_empty() {
             return Err("Kein Funk-Sender eingerichtet (beacon_host)".into());
         }
-        if self.hub.session().is_some() {
+        if !self.hub.sessions().is_empty() {
             return Err("Gerade läuft eine Übertragung; Umschalten würde sie unterbrechen. Bitte danach umschalten.".into());
         }
         let (status, body) = http::request("POST", &format!("http://{host}/cgi-bin/p2p-mode"), mode.as_bytes(),
@@ -464,7 +484,8 @@ impl Monitor {
         let input = p["input"].as_str()
             .and_then(|c| INPUT_NAMES.iter().find(|(_, code)| *code == c))
             .map(|(n, _)| *n);
-        let presenter = self.hub.session().map(|s| s.source);
+        let names: Vec<String> = self.hub.sessions().into_iter().filter(|s| !s.background).map(|s| s.source).collect();
+        let presenter = (!names.is_empty()).then(|| names.join(", "));
         json!({"power": p.get("power").cloned().unwrap_or(json!("unknown")), "input": input,
                "input_label": p.get("input_label").cloned().unwrap_or(Value::Null),
                "hide": setting("hid"), "freeze": setting("frz"), "presenter": presenter})
@@ -475,16 +496,17 @@ impl Monitor {
             let st = self.state.lock().unwrap();
             (st.projector.clone(), st.beacon.clone())
         };
-        let session = self.hub.session().map(|s| {
-            json!({"source": s.source, "ip": s.ip, "playing": s.playing, "seconds": s.started.elapsed().as_secs(),
-                   "frames": s.frames, "video": s.video, "output": self.hub.output()})
-        });
+        let sessions: Vec<Value> = self.hub.sessions().into_iter().map(|s| {
+            json!({"id": s.id, "source": s.source, "ip": s.ip, "playing": s.playing, "seconds": s.started.elapsed().as_secs(),
+                   "frames": s.frames, "video": s.video, "background": s.background,
+                   "targets": self.outputs.targets_of(&s), "explicit": s.targets.is_some()})
+        }).collect();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let guests: Vec<Value> = self.hub.guests().into_iter()
             .map(|g| json!({"name": g.name, "ip": g.ip, "fullscreen": g.fullscreen})).collect();
         json!({"projector": projector, "beacon": beacon, "admin": *self.admin.lock().unwrap(), "guests": guests,
-               "audio": self.hub.audio.status(),
-               "receiver": {"session": session, "name": self.config.room_name, "wifi_direct": self.config.wifi_direct},
+               "audio": self.hub.audio.status(), "outputs": self.outputs.status(),
+               "receiver": {"sessions": sessions, "name": self.config.room_name, "wifi_direct": self.config.wifi_direct},
                "time": now})
     }
 }
@@ -559,20 +581,25 @@ fn handle(mut stream: TcpStream, monitor: &Monitor, hub: &Arc<Hub>, share: &Shar
     }
     let mut parts = first.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let path = target.split('?').next().unwrap_or("");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let session_id: Option<u64> = query.split('&').find_map(|kv| kv.strip_prefix("id=")).and_then(|v| v.parse().ok());
     match (method, path) {
         ("GET", "/") => respond(&mut stream, 200, "text/html; charset=utf-8", page("open").as_bytes()),
         ("GET", "/admin") => respond(&mut stream, 200, "text/html; charset=utf-8", page("admin").as_bytes()),
         ("GET", "/wall") => respond(&mut stream, 200, "text/html; charset=utf-8", page("wall").as_bytes()),
         ("GET", "/api/audio") => respond(&mut stream, 200, "application/json", hub.audio.status().to_string().as_bytes()),
         ("GET", "/api/share") => {
-            // A WebSocket is not protected by CORS: only pages of this panel may open it.
-            let own = origin.split_once("://").is_some_and(|(_, h)| h == host);
+            // A WebSocket is not protected by CORS: only pages of this panel may open it. Browsers
+            // always send an Origin; programs (Plintus app, rack PC) send none.
+            let own = origin.is_empty() || origin.split_once("://").is_some_and(|(_, h)| h == host);
             if upgrade != "websocket" || ws_key.is_empty() || !own {
                 return respond(&mut stream, 403, "text/plain", b"WebSocket only from this panel");
             }
             let peer = stream.peer_addr()?.ip();
-            share::serve(stream, reader, &ws_key, peer, hub.clone(), monitor.output.clone(), share)
+            share::serve(stream, reader, &ws_key, peer, hub.clone(), Some(monitor.outputs.clone()), share)
+        }
+        ("GET", "/api/outputs") => {
+            respond(&mut stream, 200, "application/json", json!({"outputs": monitor.outputs.status()}).to_string().as_bytes())
         }
         ("GET", "/api/status") => respond(&mut stream, 200, "application/json", monitor.status().to_string().as_bytes()),
         ("GET", "/api/state") => respond(&mut stream, 200, "application/json", monitor.short_state().to_string().as_bytes()),
@@ -580,7 +607,7 @@ fn handle(mut stream: TcpStream, monitor: &Monitor, hub: &Arc<Hub>, share: &Shar
             Ok(jpg) => respond(&mut stream, 200, "image/jpeg", &jpg),
             Err(e) => respond(&mut stream, 503, "text/plain; charset=utf-8", e.as_bytes()),
         },
-        ("GET", "/frame.jpg") => match hub.wait_frame(u64::MAX, Duration::ZERO).1 {
+        ("GET", "/frame.jpg") => match hub.wait_frame(session_id, u64::MAX, Duration::ZERO).and_then(|f| f.1) {
             Some(f) => respond(&mut stream, 200, "image/jpeg", &f),
             None => respond(&mut stream, 503, "text/plain", b"no session"),
         },
@@ -589,7 +616,9 @@ fn handle(mut stream: TcpStream, monitor: &Monitor, hub: &Arc<Hub>, share: &Shar
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
             let mut serial = u64::MAX;
             loop {
-                let (s, frame) = hub.wait_frame(serial, Duration::from_secs(5));
+                let Some((s, frame)) = hub.wait_frame(session_id, serial, Duration::from_secs(5)) else {
+                    return Ok(()); // the session ended
+                };
                 let changed = s != serial;
                 serial = s;
                 if let (true, Some(f)) = (changed, frame) {
@@ -598,6 +627,29 @@ fn handle(mut stream: TcpStream, monitor: &Monitor, hub: &Arc<Hub>, share: &Shar
                     stream.write_all(b"\r\n")?;
                 }
             }
+        }
+        ("POST", "/api/client") => {
+            // JSON only, like /api/projector: a web page cannot check in a client
+            if !content_type.contains("application/json") {
+                return respond(&mut stream, 415, "application/json",
+                    json!({"ok": false, "error": "Content-Type muss application/json sein"}).to_string().as_bytes());
+            }
+            let mut body = vec![0u8; length.min(1024)];
+            reader.read_exact(&mut body)?;
+            let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let name: String = v["name"].as_str().unwrap_or("").chars()
+                .filter(|c| !c.is_control()).take(40).collect::<String>().trim().to_string();
+            let check_in = CheckIn {
+                id: v["id"].as_str().unwrap_or("").to_string(),
+                name: if name.is_empty() { "Client".to_string() } else { name },
+                standby: v["standby"] != false,
+                default: v["default"] != false,
+            };
+            let reply = match monitor.outputs.client_seen(stream.peer_addr()?.ip(), check_in) {
+                Ok(default) => json!({"ok": true, "default": default, "room": monitor.config.room_name}),
+                Err(e) => json!({"ok": false, "error": e}),
+            };
+            respond(&mut stream, 200, "application/json", reply.to_string().as_bytes())
         }
         ("POST", "/api/projector") => {
             // browsers cannot send JSON cross-site without a preflight, which is never answered

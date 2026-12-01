@@ -64,7 +64,8 @@ if ufw status | grep -q '^Status: active'; then
 	for net in "${SUBNETS[@]}"; do
 		ufw allow from "$net" to any port 8445 proto tcp comment 'acermiracast panel' >/dev/null
 		ufw allow from "$net" to any port 7250 proto tcp comment 'acermiracast' >/dev/null
-		ufw allow from "$net" to any port 50000 proto udp comment 'acermiracast video' >/dev/null
+		# one RTP port per Win+K laptop projecting at the same time (main.rs, MAX_WINK)
+		ufw allow from "$net" to any port 50000:50003 proto udp comment 'acermiracast video' >/dev/null
 	done
 fi
 

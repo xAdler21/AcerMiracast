@@ -6,7 +6,8 @@ of its own, and control that projector from a web panel.
 | Part | Where | What it does |
 |---|---|---|
 | `beacon/` | OpenWrt box (FRITZ!Box 4020) | Sends the Wi-Fi beacon that makes the room show up in Win+K, publishes its state as `http://<box>/beacon.json`, wakes the projector (Wake-on-LAN CGI), relays the projector's streaming ports (`install-relay.sh`). |
-| `rust/` | VM | One static binary `acermiracast`: Win+K receiver (MICE TCP 7250, RTSP, RTP), picture output to the projector, web panel on port 8445. |
+| `rust/` | VM | One static binary `acermiracast`: Win+K receiver (MICE TCP 7250, RTSP, RTP), picture output to the projector and the clients, web panel on port 8445. |
+| `rust/src/bin/acermiracast-client.rs`, `deploy/client/` | any PC (Windows, Linux) | `acermiracast-client`: answers like the projector and shows the picture, so a PC or TV works as one more screen, with or without the projector (see "Client"). |
 | `receiver/` | - | Former Python version, kept for reference; no longer deployed. |
 
 ## How the picture gets to the projector
@@ -91,8 +92,9 @@ Settings in `/etc/acermiracast/config.json` (kept on update, new keys are added)
 | `wifi_direct` | take Win+K connections that come over Wi-Fi Direct through the box (needs `install-p2p.sh` on the box) |
 | `audio_target` | where the sound of a session goes (`rust/src/audio.rs`); for now only `none` (dropped, level shown in the panel) |
 
-Ports: TCP 8445 (panel), TCP 7250 and UDP 50000 (from the Windows device); the receiver connects
-out to the Windows device on TCP 7236 and to the projector on TCP 63630, 2425 and UDP 2425.
+Ports: TCP 8445 (panel, client check-in, senders), TCP 7250 and UDP 50000-50003 (from the Windows devices); the
+receiver connects out to the Windows device on TCP 7236 and to the projector and the clients on
+TCP 63630, 2425 and UDP 2425.
 
 The panel has two pages on the same port, without a login of its own (the HTTP interface stays
 open for Home Assistant). The button "Verwaltung" at the top of `/` leads to `/admin`, "Zurück"
@@ -101,7 +103,7 @@ page ends it):
 
 | Page | Content |
 |---|---|
-| `/` | power, hide, freeze, inputs (shown also while the projector is off), screen sharing, who presents (preview, sound level, "Übertragung beenden"), volume of the transmission, disconnecting presenters, requests of other presenters |
+| `/` | power, hide, freeze, inputs (shown also while the projector is off), screen sharing, who presents (every presentation with preview, its outputs, "Übertragung beenden"; sound level), devices (projector and clients: status, what each shows, "Win+K hierher"), volume of the transmission, disconnecting presenters, requests of other presenters |
 | `/wall` | for a wall tablet: the same as `/` without the "Verwaltung" button and without screen sharing, plus the status of the beacon box ("Funk-Sender", read only) |
 | `/admin` | everything else, nothing twice: picture settings, remote-control keys, split screen and moderator, AirView (screenshot of what the projector shows), administration of the Acer web interface and the EZCast module, sound target, beacon box and Wi-Fi Direct mode |
 
@@ -120,6 +122,108 @@ after every change it reads the value back. Not offered because the firmware lac
 device name, resolution, language, default mode, EQ, autoplay, USB/AirDisk, RS232 control,
 EAP-TLS certificates.
 
+### Several presentations, several screens
+
+Up to four laptops can project with Win+K at the same time, and any number of senders on
+`/api/share` (the panel's "Bildschirm teilen", or programs such as the Plintus app). Each
+presentation has targets: outputs, which are the projector and every PC running
+`acermiracast-client` (below). What an output shows (`rust/src/outputs.rs`):
+
+1. the foreground presentations sent to it, oldest first, up to four: one goes through unchanged,
+   two or more are put side by side in the VM like the projector's own split (two as halves,
+   three or four as quarters; `rust/src/compose.rs`: one ffmpeg decodes and scales each, a timer
+   composes the newest tiles at 30 fps, one ffmpeg encodes H.264 CBP; a tile that sends nothing
+   new keeps its last picture);
+2. else the newest background presentation sent to it;
+3. else its standby picture, or nothing at all if it has none (a client then closes its window).
+
+The projector's own split is not used: it tells presenters apart by their IP address
+(`conference_control.cgi ... ip_address=`), and every stream from the VM comes from the same
+address. Composing in the VM needs ffmpeg there; without it an output shows only the first
+presentation.
+
+Win+K presentations and senders without targets go to the outputs marked "Win+K hierher" in the
+card "Geräte" (the projector is; a client unless started with `--default-off`). The card
+"Übertragung" lists every presentation with its preview and a button per output to send it there
+or not; "Geräte" lists every output with its status (what it shows, standby picture, connecting,
+not connected, error). A choice made in the panel is kept in memory until the receiver restarts.
+
+Every Win+K laptop needs its own UDP port for RTP: 50000, 50001, ... 50003 (`install.sh` opens
+them in ufw; after a hub update without `install.sh` only the first laptop gets through ufw).
+Wi-Fi Direct (the box forwards only 50000) works for one laptop, and only while no other laptop
+holds port 50000.
+
+#### Senders: `/api/share` for programs
+
+A WebSocket on port 8445; programs send no `Origin` header (browser pages must come from the panel
+itself). The first message is text:
+
+```json
+{"type": "hello", "name": "Pult-PC", "targets": ["tv"], "background": false, "takeover": false}
+```
+
+- `targets`: output ids (`projector`, the `--id` of a client); missing or null = the outputs
+  marked "Win+K hierher". Ids of outputs that are not there yet are kept: the presentation appears
+  when the output checks in.
+- `background`: shown on an output only while no foreground presentation is there; not counted in
+  the split. Changing it takes a new connection.
+- `takeover`: only for an output that already shows four: end those presentations instead of
+  getting "busy".
+
+Then binary messages `0x01 flags(1 = key frame) pts_us(u64 BE) | one H.264 access unit` (Annex B,
+Constrained Baseline 1280x720, a key frame every second and whenever the receiver asks for one,
+at least one frame a second; after 20 s without a message the receiver ends the presentation),
+optionally sound `0x02 channels pts_us rate | PCM s16le`. Answers (text):
+`{"type":"started","id":7}`, `{"type":"busy","by":"..."}`, `{"type":"key"}` (send a key frame
+now), `{"type":"ended","reason":"..."}`. `rust/testing/fake_sender.py` is a sender for tests.
+
+`GET /api/outputs` (no login, like the rest of the panel's interface) lists the outputs:
+
+```json
+{"outputs": [{"id": "tv", "name": "TV", "kind": "client", "address": "10.1.34.177", "connected": true,
+              "default": false, "standby": false, "state": "Präsentation",
+              "showing": [{"id": 7, "name": "Pult-PC", "background": false}]}]}
+```
+
+`state`: `Präsentation`, `Wartebild`, `verbindet …`, `Fehler: …` or empty (not connected).
+
+### Client: PCs as more screens
+
+`acermiracast-client` makes a PC (or a TV with a PC) one more output. It answers exactly like the
+projector: control channel TCP 63630 (JSON-RPC, AES, `common.request_stream` -> `"allow"`), UDP
+2425 (greeting, mirror request) and TCP 2425 (hello, stream request, heartbeat, one H.264 access
+unit per message). The receiver drives it with the same code as the projector
+(`rust/src/ezdisplay.rs`). The client shows the picture with ffplay (part of ffmpeg); closing the
+picture window ends the client. Picture only: the projector protocol carries no sound.
+
+Every 10 s the client checks in with the receiver (`POST /api/client`,
+`{"id", "name", "standby", "default"}`): the receiver takes the client's address from that and
+connects to it like to the projector. A client that stops checking in is dropped after 35 s. The VM
+must reach the PC on TCP 63630, 2425 and UDP 2425; a client behind NAT (guest WLAN, Wi-Fi Direct)
+cannot be reached.
+
+```
+acermiracast-client --server 10.21.0.232 [--id tv] [--name TV] [--fullscreen] [--no-standby] [--default-off]
+```
+
+| Option | Meaning |
+|---|---|
+| `--id` | output id for the senders' `targets`: a-z, 0-9, `-` (default: made from the name) |
+| `--no-standby` | no standby picture; with nothing to show the window closes |
+| `--default-off` | Win+K and senders without targets do not come here (switchable in the panel) |
+
+Windows (as administrator, in the unpacked `acermiracast-client-windows.zip` of the release):
+
+```powershell
+.\install.ps1 -Server 10.21.0.232 -Name "TV Wohnzimmer" -Fullscreen   # -Remove uninstalls
+```
+
+It installs to `C:\Program Files\AcerMiracast Client`, installs ffmpeg with winget if ffplay is
+missing, lets only the server's address through the firewall and starts the client at every
+sign-in (console window minimized). Linux: the release file `acermiracast-client-linux` with ffplay
+installed (`apt install ffmpeg`); without a desktop under cage, for example
+`cage -- acermiracast-client-linux --server 10.21.0.232 --id tv --name TV --fullscreen --no-standby --default-off`.
+
 ### Screen sharing from the panel
 
 "Bildschirm teilen" sends the screen of the PC the panel runs on, without Win+K
@@ -133,9 +237,10 @@ EAP-TLS certificates.
 3. The VM passes the video to the projector unchanged, like the Win+K passthrough; it only lowers
    `level_idc` in the SPS to 3.1 (hardware encoders write 4.1).
 
-The share occupies the receiver like a Win+K session. If somebody presents, the panel asks first
-and ends that session (anybody may take over). The WebSocket only accepts pages of the panel
-itself (Origin = Host).
+The share is one more presentation (see "Several presentations"): it goes to the outputs marked
+"Win+K hierher", next to whoever presents there. Only where four already show, the panel asks
+first and ends those (anybody may take over). The WebSocket only accepts pages of the panel itself
+(Origin = Host) and programs (no Origin).
 
 Browsers offer screen capture and WebCodecs only on secure pages (https or localhost). The panel
 stays on http, so the browser must treat `http://10.21.0.232:8445` as secure: the Plintus app
@@ -184,7 +289,7 @@ panel without a preflight, which the panel never answers.
 
 Raise `VERSION` and push to `main`: GitHub Actions (`.github/workflows/release.yml`) runs the
 tests, builds the static binary and publishes release `v<version>` with `acermiracast.tar.gz` and
-`latest.json`, always also at `https://github.com/xAdler21/AcerMiracast/releases/latest/download/<name>`.
+`latest.json` (plus the client: `acermiracast-client-linux`, `acermiracast-client-windows.zip`), always also at `https://github.com/xAdler21/AcerMiracast/releases/latest/download/<name>`.
 A push without a new `VERSION` builds nothing. The hub shows the update under Updates -> Beamer.
 
 ```powershell
@@ -202,4 +307,10 @@ cargo test                                    # protocol bytes checked against t
 cargo run --release --example fake_projector  # stand-in projector on 127.0.0.1
 cargo run --release -- --config test.json --bind 127.0.0.1 --no-preview   # projector_host 127.0.0.1
 py -I testing\fake_source.py                  # stand-in Windows source with synthetic H.264
+cargo run --release --bin acermiracast-client -- --server 127.0.0.1 --id tv   # client next to the receiver
+py -I testing\fake_sender.py --targets tv --pattern smptehdbars   # sender with real H.264 (needs ffmpeg)
 ```
+
+The client and the receiver can run on the same machine (the client checks in from 127.0.0.1).
+The synthetic H.264 of `fake_source.py` is random bytes: ffplay reports decoding errors for it;
+the standby picture (real H.264, needs ffmpeg on the receiver's machine) decodes cleanly.
