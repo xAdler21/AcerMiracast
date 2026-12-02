@@ -81,10 +81,21 @@
   .mode.current { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
   .mode button { margin-top: auto; align-self: flex-start; min-width: 0; padding: 8px 12px; }
   .mode p { margin: 0; color: var(--muted); font-size: .92rem; line-height: 1.4; }
-  #r-body { display: grid; gap: 0 16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
-  #r-body img { max-width: 640px; }
-  .targets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
-  .targets button { min-width: 0; padding: 8px 12px; }
+  .matrix-wrap { overflow-x: auto; }
+  table.matrix { border-collapse: collapse; width: 100%; }
+  .matrix th, .matrix td { border-bottom: 1px solid var(--border); padding: 8px 10px; text-align: center;
+       vertical-align: middle; }
+  .matrix th:first-child, .matrix td:first-child { text-align: left; min-width: 9em; }
+  .matrix th { font-weight: 600; white-space: nowrap; }
+  .matrix small { display: block; color: var(--muted); font-weight: 400; font-size: .82rem; }
+  .matrix .dot { display: inline-block; margin-right: 6px; }
+  .matrix tr.default td { background: var(--raised); }
+  .matrix button { min-width: 64px; padding: 8px 12px; }
+  .previews { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); margin-top: 12px; }
+  .previews figure { margin: 0; }
+  .previews img { max-width: 640px; }
+  #o-add { margin-top: 16px; }
+  body.wall .manage { display: none !important; }
   .meter { display: grid; gap: 3px; min-width: 160px; max-width: 320px; }
   .meter div { height: 8px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; }
   .meter span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--up));
@@ -121,8 +132,8 @@
   </section>
   <section class="wide open-only" id="share-sec">
     <h2><span class="dot" id="share-dot"></span>Bildschirm teilen<span class="state" id="share-state"></span></h2>
-    <p class="note">Zeigt den Bildschirm dieses PCs ohne Win+K auf den Geräten mit „Win+K hierher“
-      (unten bei „Geräte“). Den Bildschirm oder das Fenster wählst du im Fenster des Browsers.</p>
+    <p class="note">Zeigt den Bildschirm dieses PCs ohne Win+K auf den Zielen, die unten bei „Streams“ in der
+      Zeile „Win+K und Teilen“ an sind. Den Bildschirm oder das Fenster wählst du im Fenster des Browsers.</p>
     <div class="share-row">
       <label class="note" for="share-audio">Ton</label>
       <select id="share-audio"></select>
@@ -138,9 +149,14 @@
     </div>
     <p class="warn" id="share-msg" role="status"></p>
   </section>
-  <section class="wide open-only">
-    <h2><span class="dot" id="r-dot"></span>Übertragung<span class="state" id="r-state">…</span></h2>
-    <div id="r-body"></div>
+  <section class="wide open-only" id="r-sec">
+    <h2><span class="dot" id="r-dot"></span>Streams<span class="state" id="r-state">…</span></h2>
+    <p class="note manage">Jede Zeile ist eine Quelle (Win+K, „Bildschirm teilen“, Programme), jede Spalte ein Ziel.
+      „an“ schickt die Quelle dorthin; mehrere Quellen auf einem Ziel stehen nebeneinander, bis zu vier.
+      Die Zeile „Win+K und Teilen“ legt fest, wohin neue Quellen ohne eigenes Ziel gehen.</p>
+    <div class="matrix-wrap" id="r-matrix"></div>
+    <p class="note" id="r-none" hidden>Noch kein Ziel: unten bei „Ziele“ eins hinzufügen.</p>
+    <div class="previews" id="r-previews"></div>
     <div class="share-row" id="r-audio" hidden>
       <span class="note">Ton <span id="r-audio-src"></span></span>
       <div class="meter" role="img" id="r-meter" aria-label="Pegel">
@@ -150,12 +166,21 @@
     </div>
     <p class="warn" id="r-msg" role="status"></p>
   </section>
-  <section class="wide open-only" id="o-sec">
-    <h2><span class="dot" id="o-dot"></span>Geräte<span class="state" id="o-state">…</span></h2>
-    <p class="note">Der Beamer und jeder PC mit acermiracast-client. „Win+K hierher“: Das Gerät bekommt
-      Win+K und „Bildschirm teilen“; wohin eine einzelne Übertragung geht, stellst du bei „Übertragung“ um.
-      Mehrere Übertragungen auf einem Gerät stehen nebeneinander, bis zu vier.</p>
+  <section class="wide open-only manage" id="o-sec">
+    <h2><span class="dot" id="o-dot"></span>Ziele<span class="state" id="o-state">…</span></h2>
+    <p class="note">Alles, was ein Bild bekommen kann: der Beamer aus der Konfiguration, Geräte, die wie ein Acer- oder
+      EZCast-Beamer empfangen (hier mit Adresse hinzufügen), und PCs mit acermiracast-client. Die melden sich selbst
+      und bekommen erst nach „Zulassen“ ein Bild. Alles hier bleibt auch nach einem Neustart.</p>
     <div id="o-body"></div>
+    <form class="form" id="o-add">
+      <h3>Gerät hinzufügen</h3>
+      <label>Name <input name="name" maxlength="40" required placeholder="TV Saal"></label>
+      <label>IP-Adresse <input name="host" maxlength="253" required placeholder="10.1.34.50" autocapitalize="off"
+             autocomplete="off" spellcheck="false"></label>
+      <label class="check"><input type="checkbox" name="default"> Win+K und Teilen hierher</label>
+      <label class="check"><input type="checkbox" name="standby" checked> Wartebild, solange nichts kommt</label>
+      <div class="buttons"><button type="submit">Hinzufügen</button></div>
+    </form>
     <p class="warn" id="o-msg" role="status"></p>
   </section>
   <section class="wide admin-only" id="s-sec">
@@ -858,70 +883,116 @@ $("v-auto").onchange = () => {
   if (airviewTimer) loadAirview();
 };
 
-// one box per running session; rebuilt only when sessions come or go, so the previews keep running
-let shownSessions = "";
-function showReceiver(r, outputs) {
-  const body = $("r-body"), list = r.sessions || [];
-  if (!list.length) {
-    head("r", "up", "bereit");
-    shownSessions = "";
-    body.replaceChildren(el("p", { className: "note",
-      textContent: "Niemand überträgt. Am Laptop Win+K drücken und „" + (r.name || "den Raum") +
-                   (WALL ? "“ wählen." : "“ wählen, oder oben „Bildschirm teilen“.") }));
-    return;
-  }
+// ---- streams: sources x targets (outputs.rs) ---------------------------------------------------
+const OUTPUT_STATES = { "Wartebild": ["zeigt das Wartebild", "up"], "verbindet …": ["verbindet …", "degraded"] };
+function outputState(o) {
+  const who = o.showing.map(s => s.name + (s.background ? " (Hintergrund)" : "")).join(", ");
+  if (o.state === "Präsentation") return ["zeigt " + (who || "…"), "up"];
+  if (o.state === "") return o.standby ? ["nicht verbunden", "unknown"] : ["frei", "unknown"];
+  return OUTPUT_STATES[o.state] || [o.state, o.state.startsWith("Fehler") ? "down" : "unknown"];
+}
+function kindText(o) {
+  return o.kind === "projector" ? "Beamer" : (o.kind === "client" ? "PC " : "Gerät ") + o.address;
+}
+function switchButton(on, label, onclick) {
+  const b = button(on ? "an" : "aus", on, false, onclick);
+  b.ariaPressed = on;
+  b.ariaLabel = label;
+  return b;
+}
+function dangerButton(text, onclick) {
+  const b = button(text, false, false, onclick);
+  b.classList.add("danger");
+  return b;
+}
+function since(s) { return s.seconds < 60 ? "gerade eben" : "seit " + duration(s.seconds - s.seconds % 60); }
+
+// the table is rebuilt only when something in it changed, the previews only when sources come or go
+let shownMatrix = "", shownPreviews = "";
+function showStreams(r, outputs) {
+  const list = r.sessions || [];
+  outputs = outputs || [];
   const playing = list.every(s => s.playing);
-  head("r", playing ? "up" : "degraded", !playing ? "verbindet …" : list.length === 1 ? "läuft" : list.length + " gleichzeitig");
-  const parts = s => [
-    rows([["Gerät", s.source], ["Adresse", s.ip], ["Dauer", duration(s.seconds)], ["Video", s.video],
-          ["Art", s.background ? "Hintergrund: nur zu sehen, wo sonst niemand zeigt" : ""]]),
-    el("div", { className: "targets" }, [el("span", { className: "note", textContent: "Ziel" }),
-      ...(outputs || []).map(o => {
+  head("r", playing ? "up" : "degraded", !list.length ? "bereit" : !playing ? "verbindet …"
+       : list.length === 1 ? "1 Quelle" : list.length + " Quellen");
+  $("r-none").hidden = outputs.length > 0 || WALL;
+  const key = JSON.stringify([r.name, list.map(s => [s.id, s.source, s.ip, s.background, s.targets, since(s)]),
+    outputs.map(o => [o.id, o.name, o.kind, o.address, o.default, o.standby, o.state, o.showing])]);
+  if (key !== shownMatrix) {
+    shownMatrix = key;
+    const headRow = el("tr", {}, [el("th", { textContent: "Quelle ↓  Ziel →" }), ...outputs.map(o => {
+      const [text, cls] = outputState(o);
+      return el("th", {}, [el("span", { className: "dot " + cls }), o.name,
+        el("small", { textContent: kindText(o) }), el("small", { textContent: text })]);
+    }), el("th")]);
+    const defaultRow = el("tr", { className: "default" }, [
+      el("td", {}, [el("strong", { textContent: "Win+K und Teilen" }), el("small", { textContent: "neue Quellen ohne eigenes Ziel" })]),
+      ...outputs.map(o => el("td", {}, [switchButton(o.default, "Win+K und Teilen auf " + o.name,
+        () => api("output_default", o.id, { on: !o.default }, null, $("r-msg")))])),
+      el("td")]);
+    const sourceRows = list.map(s => el("tr", {}, [
+      el("td", {}, [el("strong", { textContent: s.source }),
+        el("small", { textContent: [s.background ? "Hintergrund" : "", s.ip, since(s)].filter(Boolean).join(" · ") })]),
+      ...outputs.map(o => {
         const on = s.targets.includes(o.id);
-        const b = button(o.name, on, false, () => api("session_targets", s.id,
-          { targets: on ? s.targets.filter(t => t !== o.id) : s.targets.concat(o.id) }, null, $("r-msg")));
-        b.ariaPressed = on;
-        return b;
-      })]),
-    el("div", { className: "buttons" }, [button("Übertragung beenden", false, false,
-      () => api("session_stop", s.id, null, "Die Übertragung von „" + s.source + "“ beenden?", $("r-msg")))]),
-  ];
-  const ids = list.map(s => s.id + (s.frames > 0 ? "+" : "")).join(",");
-  if (ids === shownSessions) {                 // keep the running <img>, only swap the rest
-    list.forEach((s, i) => parts(s).forEach((p, j) => body.children[i].children[j].replaceWith(p)));
-    return;
+        return el("td", {}, [switchButton(on, s.source + " auf " + o.name, () => api("session_targets", s.id,
+          { targets: on ? s.targets.filter(t => t !== o.id) : s.targets.concat(o.id) }, null, $("r-msg")))]);
+      }),
+      el("td", {}, [dangerButton("Beenden",
+        () => api("session_stop", s.id, null, "Die Übertragung von „" + s.source + "“ beenden?", $("r-msg")))])]));
+    const empty = list.length ? [] : [el("tr", {}, [el("td", { colSpan: outputs.length + 2, className: "note",
+      textContent: "Niemand überträgt. Am Laptop Win+K drücken und „" + (r.name || "den Raum") +
+                   (WALL ? "“ wählen." : "“ wählen, oder oben „Bildschirm teilen“.") })])];
+    $("r-matrix").replaceChildren(el("table", { className: "matrix" },
+      [el("thead", {}, [headRow]), el("tbody", {}, [defaultRow, ...sourceRows, ...empty])]));
   }
-  shownSessions = ids;
-  body.replaceChildren(...list.map(s => el("div", { className: "client" }, [...parts(s),
-    ...(s.frames > 0 ? [el("img", { src: "/stream?id=" + s.id, alt: "Bild von " + s.source, style: "margin-top:12px" })] : [])])));
+  const live = list.filter(s => s.frames > 0);
+  const ids = live.map(s => s.id).join(",");
+  if (ids !== shownPreviews) {
+    shownPreviews = ids;
+    $("r-previews").replaceChildren(...live.map(s => el("figure", {}, [
+      el("img", { src: "/stream?id=" + s.id, alt: "Bild von " + s.source }),
+      el("figcaption", { className: "note small", textContent: s.source + (s.video ? " · " + s.video : "") })])));
+  }
 }
 
-// ---- outputs: projector and PCs with acermiracast-client (outputs.rs) ---------------------------
-const OUTPUT_STATES = { "Wartebild": ["zeigt das Wartebild", "up"], "verbindet …": ["verbindet …", "degraded"],
-                        "": ["nicht verbunden", "unknown"] };
-function showOutputs(list) {
+// ---- targets: add, approve, remove --------------------------------------------------------------
+let shownTargets = "";
+function showTargets(list, waiting) {
   list = list || [];
-  const connected = list.filter(o => o.connected).length;
-  head("o", !list.length ? "unknown" : connected ? "up" : "degraded",
-       list.length ? connected + " von " + list.length + " verbunden" : "kein Gerät");
-  if (!list.length) {
-    $("o-body").replaceChildren(note("Kein Beamer eingerichtet und kein PC mit acermiracast-client angemeldet."));
-    return;
-  }
-  $("o-body").replaceChildren(...list.map(o => {
-    const who = o.showing.map(s => s.name + (s.background ? " (Hintergrund)" : "")).join(", ");
-    const [text, cls] = o.state === "Präsentation" ? ["zeigt " + (who || "…"), "up"]
-      : OUTPUT_STATES[o.state] || [o.state, o.state.startsWith("Fehler") ? "down" : "unknown"];
-    const b = button("Win+K hierher", o.default, false, () => api("output_default", o.id, { on: !o.default }, null, $("o-msg")));
-    b.ariaPressed = o.default;
-    return el("div", { className: "setting" }, [
-      el("i", { className: "dot " + cls }),
-      el("span", { textContent: o.name + (o.kind === "projector" ? " (Beamer)" : " (PC " + o.address + ")") + ": " + text +
-                                (o.standby ? "" : ", ohne Wartebild") }),
-      b,
-    ]);
-  }));
+  waiting = waiting || [];
+  const asking = waiting.filter(w => !w.blocked).length, connected = list.filter(o => o.connected).length;
+  head("o", asking ? "degraded" : list.length ? "up" : "unknown",
+       (list.length ? list.length + (list.length === 1 ? " Ziel, " : " Ziele, ") + connected + " verbunden" : "kein Ziel") +
+       (asking ? ", " + asking + " wartet auf Zulassen" : ""));
+  const key = JSON.stringify([list.map(o => [o.id, o.name, o.kind, o.address, o.standby, o.state, o.showing]), waiting]);
+  if (key === shownTargets) return;
+  shownTargets = key;
+  const waitRows = waiting.map(w => el("div", { className: "setting" }, [
+    el("i", { className: "dot " + (w.blocked ? "down" : "degraded") }),
+    el("span", { textContent: w.name + " (PC " + w.address + ", ID " + w.id + "): " + (w.blocked ? "abgelehnt" : "möchte Ziel werden") }),
+    button("Zulassen", false, false, () => api("client_allow", w.id, { allow: true }, null, $("o-msg"))),
+    ...(w.blocked ? [] : [dangerButton("Ablehnen", () => api("client_allow", w.id, { allow: false },
+      "„" + w.name + "“ ablehnen? Der PC bekommt kein Bild, bis du ihn zulässt.", $("o-msg")))])]));
+  const targetRows = list.map(o => {
+    const [text, cls] = outputState(o);
+    const question = o.kind === "client"
+      ? "„" + o.name + "“ entfernen? Solange der PC läuft, meldet er sich wieder und wartet dann auf „Zulassen“."
+      : "„" + o.name + "“ entfernen?";
+    return el("div", { className: "setting" }, [el("i", { className: "dot " + cls }),
+      el("span", { textContent: o.name + " (" + kindText(o) + "): " + text + (o.standby ? "" : ", ohne Wartebild") }),
+      ...(o.kind === "projector" ? [] : [dangerButton("Entfernen", () => api("output_remove", o.id, null, question, $("o-msg")))])]);
+  });
+  $("o-body").replaceChildren(...waitRows, ...targetRows);
+  if (!list.length && !waiting.length) $("o-body").replaceChildren(note("Noch kein Ziel."));
 }
+$("o-add").onsubmit = async e => {
+  e.preventDefault();
+  const f = $("o-add"), field = k => f.elements.namedItem(k);
+  const done = await api("output_add", "", { name: field("name").value, host: field("host").value,
+    default: field("default").checked, standby: field("standby").checked }, null, $("o-msg"));
+  if (done) f.reset();
+};
 
 // ---- sound level ------------------------------------------------------------------------------
 let meterTimer = null;
@@ -1254,8 +1325,8 @@ async function refresh() {
     showSettings(data.projector);
     showConference(data);
     showAdmin(data);
-    showReceiver(data.receiver, data.outputs);
-    showOutputs(data.outputs);
+    showStreams(data.receiver, data.outputs);
+    showTargets(data.outputs, data.waiting);
     showBeacon(data.beacon);
     showP2P(data.beacon, data.receiver);
   } catch (e) {

@@ -10,6 +10,8 @@ WorkingDirectory=/opt/acermiracast
 ExecStart=/opt/acermiracast/acermiracast --config /etc/acermiracast/config.json
 Restart=always
 RestartSec=3
+# /var/lib/acermiracast: targets, approved clients and switches set up in the panel (outputs.json)
+StateDirectory=acermiracast
 
 NoNewPrivileges=true
 CapabilityBoundingSet=

@@ -356,7 +356,9 @@ fn main() {
         label: String::new(),
     };
     let projector_name = if config.projector_model.is_empty() { "Beamer".to_string() } else { config.projector_model.clone() };
-    let outputs = Outputs::new(hub.clone(), template, config.video_fps, projector.clone().map(|p| (projector_name, p, config.standby)));
+    let outputs = Outputs::new(hub.clone(), template, config.video_fps, projector.clone().map(|p| (projector_name, p, config.standby)),
+        // systemd's StateDirectory=; without it what is set up in the panel lasts until a restart
+        std::env::var_os("STATE_DIRECTORY").map(|d| std::path::PathBuf::from(d).join("outputs.json")));
     if config.standby {
         let (w, h, room, font) = (config.video_width, config.video_height, config.room_name.clone(), config.standby_font.clone());
         thread::spawn(move || match ezdisplay::render_standby(w, h, &room, &font) {

@@ -92,8 +92,9 @@ fn id_from(name: &str) -> String {
 
 // ---- check-in with the server ------------------------------------------------------------------
 
-/// Ok((room name, whether Win+K and senders without targets come here))
-fn check_in(server: &str, a: &Args) -> Result<(String, bool), String> {
+/// Ok((room name, None while waiting for approval in the panel, else whether Win+K and senders
+/// without targets come here))
+fn check_in(server: &str, a: &Args) -> Result<(String, Option<bool>), String> {
     let address = server.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or("Adresse unbekannt")?;
     let mut s = TcpStream::connect_timeout(&address, Duration::from_secs(5)).map_err(|e| e.to_string())?;
     s.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
@@ -112,7 +113,8 @@ fn check_in(server: &str, a: &Args) -> Result<(String, bool), String> {
     if v["ok"] != true {
         return Err(v["error"].as_str().unwrap_or("abgelehnt").to_string());
     }
-    Ok((v["room"].as_str().unwrap_or("").to_string(), v["default"] == true))
+    let room = v["room"].as_str().unwrap_or("").to_string();
+    Ok((room, if v["state"] == "waiting" { None } else { Some(v["default"] == true) }))
 }
 
 // ---- control channel (TCP 63630) ---------------------------------------------------------------
@@ -294,8 +296,9 @@ fn main() {
     let mut last = String::new();
     loop {
         let now = match check_in(&a.server, &a) {
-            Ok((room, true)) => format!("angemeldet bei „{room}“ als Ausgang {}: zeigt auch Win+K", a.id),
-            Ok((room, false)) => format!("angemeldet bei „{room}“ als Ausgang {}: zeigt nur, was hierher geschickt wird", a.id),
+            Ok((room, None)) => format!("bei „{room}“ gemeldet als Ausgang {}: wartet auf Freigabe im Panel (Streams, Ziele)", a.id),
+            Ok((room, Some(true))) => format!("angemeldet bei „{room}“ als Ausgang {}: zeigt auch Win+K", a.id),
+            Ok((room, Some(false))) => format!("angemeldet bei „{room}“ als Ausgang {}: zeigt nur, was hierher geschickt wird", a.id),
             Err(e) => format!("Server {} nicht erreichbar: {e}", a.server),
         };
         if now != last {

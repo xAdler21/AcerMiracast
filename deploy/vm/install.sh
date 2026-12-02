@@ -4,6 +4,7 @@
 # Follows the layout of the other services on the Plintus VM:
 #   /opt/acermiracast            program (root-owned, read-only for the service)
 #   /etc/acermiracast/config.json settings (kept on update)
+#   /var/lib/acermiracast        what is set up in the panel (systemd StateDirectory, kept on update)
 #   user acermiracast            unprivileged service account
 #   acermiracast.service         systemd unit
 set -euo pipefail

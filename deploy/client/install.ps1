@@ -57,4 +57,4 @@ $shortcut.Save()
 # start it now as the signed-in user (not as administrator), like at every sign-in
 Start-Process explorer.exe -ArgumentList "`"$link`""
 Write-Host "AcerMiracast Client installiert: $exe $arguments"
-Write-Host 'Startet bei jeder Anmeldung. Im Panel unter "Geraete" erscheint er nach ein paar Sekunden.'
+Write-Host 'Startet bei jeder Anmeldung. Im Panel unter "Ziele" erscheint er nach ein paar Sekunden: dort einmal "Zulassen" druecken.'

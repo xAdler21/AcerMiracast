@@ -10,7 +10,8 @@
 //!   GET  /api/state        the short state for home automation (power, input, hide, freeze, presenter)
 //!   POST /api/projector    {"action": "power", "value": "on"|"off"|"toggle"} | {"action": "input", "value": "hdmi1"|"33"}
 //!                          {"action": "hide"|"freeze", "value": "on"|"off"|"toggle"} and the panel's own actions
-//!   POST /api/client       {"id", "name", "standby", "default"}: acermiracast-client checks in (outputs.rs), every 10 s
+//!   POST /api/client       {"id", "name", "standby", "default"}: acermiracast-client checks in (outputs.rs), every 10 s;
+//!                          {"ok", "state": "waiting" (for approval in the panel) | "active", "default", "room"}
 //!   GET  /stream?id=7      live picture of a session (MJPEG); without id the oldest session
 //!   GET  /frame.jpg?id=7   newest frame
 
@@ -184,6 +185,16 @@ impl Monitor {
         }
         if action == "output_default" {
             return self.outputs.set_default(value, fields["on"] == true).map(|_| Value::Null);
+        }
+        if action == "output_add" {
+            let text = |k: &str| fields[k].as_str().unwrap_or("").to_string();
+            return self.outputs.add_device(&text("name"), &text("host"), fields["default"] == true, fields["standby"] != false).map(Value::from);
+        }
+        if action == "output_remove" {
+            return self.outputs.remove(value).map(|_| Value::Null);
+        }
+        if action == "client_allow" {
+            return self.outputs.allow_client(value, fields["allow"] == true).map(|_| Value::Null);
         }
         if action == "audio_target" {
             return self.hub.audio.set_target(value).map(|_| Value::Null);
@@ -505,7 +516,7 @@ impl Monitor {
         let guests: Vec<Value> = self.hub.guests().into_iter()
             .map(|g| json!({"name": g.name, "ip": g.ip, "fullscreen": g.fullscreen})).collect();
         json!({"projector": projector, "beacon": beacon, "admin": *self.admin.lock().unwrap(), "guests": guests,
-               "audio": self.hub.audio.status(), "outputs": self.outputs.status(),
+               "audio": self.hub.audio.status(), "outputs": self.outputs.status(), "waiting": self.outputs.waiting(),
                "receiver": {"sessions": sessions, "name": self.config.room_name, "wifi_direct": self.config.wifi_direct},
                "time": now})
     }
@@ -646,7 +657,8 @@ fn handle(mut stream: TcpStream, monitor: &Monitor, hub: &Arc<Hub>, share: &Shar
                 default: v["default"] != false,
             };
             let reply = match monitor.outputs.client_seen(stream.peer_addr()?.ip(), check_in) {
-                Ok(default) => json!({"ok": true, "default": default, "room": monitor.config.room_name}),
+                Ok(Some(default)) => json!({"ok": true, "state": "active", "default": default, "room": monitor.config.room_name}),
+                Ok(None) => json!({"ok": true, "state": "waiting", "default": false, "room": monitor.config.room_name}),
                 Err(e) => json!({"ok": false, "error": e}),
             };
             respond(&mut stream, 200, "application/json", reply.to_string().as_bytes())

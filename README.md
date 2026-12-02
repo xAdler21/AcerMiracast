@@ -103,7 +103,7 @@ page ends it):
 
 | Page | Content |
 |---|---|
-| `/` | power, hide, freeze, inputs (shown also while the projector is off), screen sharing, who presents (every presentation with preview, its outputs, "Übertragung beenden"; sound level), devices (projector and clients: status, what each shows, "Win+K hierher"), volume of the transmission, disconnecting presenters, requests of other presenters |
+| `/` | power, hide, freeze, inputs (shown also while the projector is off), screen sharing, Streams (sources x targets: what goes where, "Beenden", previews, sound level), Ziele (status of every target, add a device by address, allow or turn away clients, remove), volume of the transmission, disconnecting presenters, requests of other presenters |
 | `/wall` | for a wall tablet: the same as `/` without the "Verwaltung" button and without screen sharing, plus the status of the beacon box ("Funk-Sender", read only) |
 | `/admin` | everything else, nothing twice: picture settings, remote-control keys, split screen and moderator, AirView (screenshot of what the projector shows), administration of the Acer web interface and the EZCast module, sound target, beacon box and Wi-Fi Direct mode |
 
@@ -122,12 +122,37 @@ after every change it reads the value back. Not offered because the firmware lac
 device name, resolution, language, default mode, EQ, autoplay, USB/AirDisk, RS232 control,
 EAP-TLS certificates.
 
-### Several presentations, several screens
+### Streams: several sources, several targets
 
-Up to four laptops can project with Win+K at the same time, and any number of senders on
-`/api/share` (the panel's "Bildschirm teilen", or programs such as the Plintus app). Each
-presentation has targets: outputs, which are the projector and every PC running
-`acermiracast-client` (below). What an output shows (`rust/src/outputs.rs`):
+The receiver is a small streaming manager. Sources are Win+K laptops (up to four at the same
+time) and any number of senders on `/api/share` (the panel's "Bildschirm teilen", or programs
+such as the Plintus app). Targets ("outputs") are everything that receives like an Acer/EZCast
+projector, all driven by the same code (`rust/src/ezdisplay.rs`):
+
+- the projector from `config.json` (`projector_host`);
+- devices added in the panel by address: another Acer or EZCast projector, an EZCast dongle, a PC
+  with `acermiracast-client` that does not check in;
+- PCs running `acermiracast-client` (below): they check in by themselves and get a picture only
+  after "Zulassen" in the panel, once.
+
+The panel's start page has two cards for this:
+
+- **Streams**: a table, one row per source and one column per target, with the target's status
+  in its header (what it shows, standby picture, connecting, free, error). "an"/"aus" in a cell
+  sends that source there or not; "Beenden" ends the source. The first row, "Win+K und Teilen",
+  sets the targets for new sources without their own targets (the projector; a client unless
+  started with `--default-off`; a device as chosen when adding it). Below the table: a live
+  preview of every source.
+- **Ziele**: every target with its status and "Entfernen", clients waiting for "Zulassen" or
+  "Ablehnen", and the form "Gerät hinzufügen" (name, IP address, "Win+K und Teilen hierher",
+  standby picture). The wall tablet page (`/wall`) shows Streams but not this card.
+
+Devices, allowed and turned-away clients and the "Win+K und Teilen" switches are saved in
+`/var/lib/acermiracast/outputs.json` (systemd `StateDirectory`, set up by `install.sh`) and
+survive restarts and updates. Without a state directory (a test run by hand) they last until the
+receiver stops. Which source goes where is not saved: a source's targets end with it.
+
+What a target shows (`rust/src/outputs.rs`):
 
 1. the foreground presentations sent to it, oldest first, up to four: one goes through unchanged,
    two or more are put side by side in the VM like the projector's own split (two as halves,
@@ -141,12 +166,6 @@ The projector's own split is not used: it tells presenters apart by their IP add
 (`conference_control.cgi ... ip_address=`), and every stream from the VM comes from the same
 address. Composing in the VM needs ffmpeg there; without it an output shows only the first
 presentation.
-
-Win+K presentations and senders without targets go to the outputs marked "Win+K hierher" in the
-card "Geräte" (the projector is; a client unless started with `--default-off`). The card
-"Übertragung" lists every presentation with its preview and a button per output to send it there
-or not; "Geräte" lists every output with its status (what it shows, standby picture, connecting,
-not connected, error). A choice made in the panel is kept in memory until the receiver restarts.
 
 Every Win+K laptop needs its own UDP port for RTP: 50000, 50001, ... 50003 (`install.sh` opens
 them in ufw; after a hub update without `install.sh` only the first laptop gets through ufw).
@@ -162,9 +181,9 @@ itself). The first message is text:
 {"type": "hello", "name": "Pult-PC", "targets": ["tv"], "background": false, "takeover": false}
 ```
 
-- `targets`: output ids (`projector`, the `--id` of a client); missing or null = the outputs
-  marked "Win+K hierher". Ids of outputs that are not there yet are kept: the presentation appears
-  when the output checks in.
+- `targets`: output ids (`projector`, the `--id` of a client, the id the panel made from a
+  device's name); missing or null = the outputs switched on in the row "Win+K und Teilen". Ids of
+  outputs that are not there yet are kept: the presentation appears when the output checks in.
 - `background`: shown on an output only while no foreground presentation is there; not counted in
   the split. Changing it takes a new connection.
 - `takeover`: only for an output that already shows four: end those presentations instead of
@@ -177,7 +196,8 @@ optionally sound `0x02 channels pts_us rate | PCM s16le`. Answers (text):
 `{"type":"started","id":7}`, `{"type":"busy","by":"..."}`, `{"type":"key"}` (send a key frame
 now), `{"type":"ended","reason":"..."}`. `rust/testing/fake_sender.py` is a sender for tests.
 
-`GET /api/outputs` (no login, like the rest of the panel's interface) lists the outputs:
+`GET /api/outputs` (no login, like the rest of the panel's interface) lists the outputs (not
+the clients still waiting for "Zulassen"):
 
 ```json
 {"outputs": [{"id": "tv", "name": "TV", "kind": "client", "address": "10.1.34.177", "connected": true,
@@ -185,7 +205,9 @@ now), `{"type":"ended","reason":"..."}`. `rust/testing/fake_sender.py` is a send
               "showing": [{"id": 7, "name": "Pult-PC", "background": false}]}]}
 ```
 
-`state`: `Präsentation`, `Wartebild`, `verbindet …`, `Fehler: …` or empty (not connected).
+`kind`: `projector`, `device` or `client`. `state`: `Präsentation`, `Wartebild`, `verbindet …`,
+`Fehler: …` or empty (not connected; a target without standby picture connects only when there
+is something to show).
 
 ### Client: PCs as more screens
 
@@ -197,10 +219,14 @@ unit per message). The receiver drives it with the same code as the projector
 picture window ends the client. Picture only: the projector protocol carries no sound.
 
 Every 10 s the client checks in with the receiver (`POST /api/client`,
-`{"id", "name", "standby", "default"}`): the receiver takes the client's address from that and
-connects to it like to the projector. A client that stops checking in is dropped after 35 s. The VM
-must reach the PC on TCP 63630, 2425 and UDP 2425; a client behind NAT (guest WLAN, Wi-Fi Direct)
-cannot be reached.
+`{"id", "name", "standby", "default"}`, answer `{"ok", "state": "waiting" | "active", "default",
+"room"}`). A new id waits until somebody presses "Zulassen" under "Ziele" in the panel (the client
+prints "wartet auf Freigabe"); that is saved, so it happens once per id. Then the receiver takes
+the client's address from the check-in and connects to it like to the projector. "Ablehnen" keeps
+the id out (the client prints "Im Panel abgelehnt"); "Entfernen" forgets it, so a client that is
+still running waits again. A client that stops checking in is dropped after 35 s. The VM must reach
+the PC on TCP 63630, 2425 and UDP 2425; a client behind NAT (guest WLAN, Wi-Fi Direct) cannot be
+reached.
 
 ```
 acermiracast-client --server 10.21.0.232 [--id tv] [--name TV] [--fullscreen] [--no-standby] [--default-off]
@@ -220,7 +246,7 @@ Windows (as administrator, in the unpacked `acermiracast-client-windows.zip` of 
 
 It installs to `C:\Program Files\AcerMiracast Client`, installs ffmpeg with winget if ffplay is
 missing, lets only the server's address through the firewall and starts the client at every
-sign-in (console window minimized). Linux: the release file `acermiracast-client-linux` with ffplay
+sign-in (console window minimized); then press "Zulassen" in the panel. Linux: the release file `acermiracast-client-linux` with ffplay
 installed (`apt install ffmpeg`); without a desktop under cage, for example
 `cage -- acermiracast-client-linux --server 10.21.0.232 --id tv --name TV --fullscreen --no-standby --default-off`.
 
@@ -237,8 +263,8 @@ installed (`apt install ffmpeg`); without a desktop under cage, for example
 3. The VM passes the video to the projector unchanged, like the Win+K passthrough; it only lowers
    `level_idc` in the SPS to 3.1 (hardware encoders write 4.1).
 
-The share is one more presentation (see "Several presentations"): it goes to the outputs marked
-"Win+K hierher", next to whoever presents there. Only where four already show, the panel asks
+The share is one more source (see "Streams"): it goes to the targets switched on in the row
+"Win+K und Teilen", next to whoever presents there. Only where four already show, the panel asks
 first and ends those (anybody may take over). The WebSocket only accepts pages of the panel itself
 (Origin = Host) and programs (no Origin).
 
