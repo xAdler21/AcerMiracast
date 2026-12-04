@@ -51,9 +51,10 @@ impl Feeder {
 }
 
 /// ffmpeg reading from stdin: MPEG-TS (Win+K) or raw H.264 access units (screen sharing).
+/// No "-fflags nobuffer": it throws away what was read for probing, the first key frame.
 fn ffmpeg_input(raw_h264: bool) -> Vec<String> {
     let format: &[&str] = if raw_h264 { &["-f", "h264", "-framerate", "30"] } else { &["-f", "mpegts"] };
-    ["-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer", "-flags", "low_delay",
+    ["-hide_banner", "-loglevel", "error", "-nostdin", "-flags", "low_delay",
      "-probesize", "200000", "-analyzeduration", "500000"]
         .iter()
         .chain(format)

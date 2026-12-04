@@ -1,9 +1,9 @@
-//! Puts up to four presentations side by side for one output, like the projector's own split:
-//! two as halves, three or four as quarters; each tile is a quarter of the picture in a black
-//! frame. Every input is decoded and scaled by its own ffmpeg; a timer puts the newest tile of
-//! each into the picture at the output's frame rate, one more ffmpeg encodes that as H.264 CBP
-//! (as the transcoder in media.rs does) and the access units go to the output. Nothing waits for
-//! an input that sends no new frame (a still shared screen): its last tile stays.
+//! Puts sources side by side for one output, like the projector's own split: each in its tile
+//! (outputs.rs Place: halves, quarters) on black. Every input is decoded and scaled (keeping its
+//! shape) by its own ffmpeg; a timer puts the newest tile of each into the picture at the output's
+//! frame rate, one more ffmpeg encodes that as H.264 CBP (as the transcoder in media.rs does) and
+//! the access units go to the output. Nothing waits for an input that sends no new frame (a still
+//! shared screen): its last tile stays.
 
 use std::io::{self, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -33,17 +33,6 @@ fn ffmpeg(args: &[&str]) -> io::Result<Child> {
         .spawn()
 }
 
-/// Top left corner of each tile (even numbers, for the chroma planes).
-pub fn places(count: usize, width: usize, height: usize) -> Vec<(usize, usize)> {
-    let (tw, th) = (width / 2 & !1, height / 2 & !1);
-    if count == 2 {
-        let y = (height - th) / 2 & !1;
-        vec![(0, y), (tw, y)]
-    } else {
-        vec![(0, 0), (tw, 0), (0, th), (tw, th)]
-    }
-}
-
 /// Copies one yuv420p tile (tw x th) into the yuv420p picture (width x height) at (x, y).
 pub fn paste(picture: &mut [u8], width: usize, height: usize, tile: &[u8], tw: usize, th: usize, x: usize, y: usize) {
     let (y_size, c_size) = (width * height, width * height / 4);
@@ -62,6 +51,16 @@ pub fn paste(picture: &mut [u8], width: usize, height: usize, tile: &[u8], tw: u
     }
 }
 
+/// One access unit with an access unit delimiter after it instead of before it: ffmpeg's H.264
+/// parser hands a picture on only when it sees the start of the next one, which with a still
+/// screen (one picture a second) is a second late.
+pub fn delimited(unit: &[u8]) -> Vec<u8> {
+    let body = [&[0u8, 0, 0, 1, 9][..], &[0, 0, 1, 9]].iter()
+        .find(|aud| unit.starts_with(aud) && unit.len() > aud.len())
+        .map_or(unit, |aud| &unit[aud.len() + 1..]);
+    [body, &[0, 0, 0, 1, 9, 0xF0]].concat()
+}
+
 fn feeder(mut stdin: ChildStdin) -> SyncSender<Vec<u8>> {
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(60);
     thread::spawn(move || {
@@ -75,10 +74,9 @@ fn feeder(mut stdin: ChildStdin) -> SyncSender<Vec<u8>> {
 }
 
 impl Compositor {
-    /// `ids`: the sessions in their places; the picture goes to `out`.
-    pub fn start(ids: &[u64], out: Output, width: u32, height: u32, fps: u32) -> io::Result<Compositor> {
+    /// `tiles`: each session with its tile (x, y, width, height; even numbers); the picture goes to `out`.
+    pub fn start(tiles: &[(u64, (usize, usize, usize, usize))], out: Output, width: u32, height: u32, fps: u32) -> io::Result<Compositor> {
         let (w, h) = (width as usize, height as usize);
-        let (tw, th) = (w / 2 & !1, h / 2 & !1);
         let mut picture = vec![16u8; w * h * 3 / 2]; // black: Y 16, U and V 128
         picture[w * h..].fill(128);
         let picture = Arc::new(Mutex::new(picture));
@@ -108,10 +106,14 @@ impl Compositor {
             }
         });
 
-        let scale = format!("scale={tw}:{th}");
-        for (&id, (x, y)) in ids.iter().zip(places(ids.len(), w, h)) {
+        for &(id, (x, y, tw, th)) in tiles {
+            let scale = format!("scale={tw}:{th}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2");
             let mut decoder = ffmpeg(&[
-                "-fflags", "nobuffer", "-flags", "low_delay", "-threads", "1", "-f", "h264", "-i", "pipe:0",
+                // no probing: by default ffmpeg reads seconds of video before the first tile comes out.
+                // No "-fflags nobuffer": it throws away what was read for probing, which is the first
+                // key frame, and the tile stays black until the next one (up to 30 s from a still screen).
+                "-flags", "low_delay", "-threads", "1", "-probesize", "32", "-analyzeduration", "0",
+                "-f", "h264", "-i", "pipe:0",
                 "-vf", &scale, "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1",
             ])?;
             let mut tiles = decoder.stdout.take().unwrap();
@@ -138,14 +140,14 @@ impl Compositor {
                 thread::sleep(next.saturating_duration_since(Instant::now()));
             }
         });
-        log(format!("split screen of {} presentations started", ids.len()));
+        log(format!("split screen of {} sources started", tiles.len()));
         Ok(c)
     }
 
     /// One H.264 access unit of session `id`.
     pub fn feed(&self, id: u64, unit: &[u8]) {
         if let Some((_, tx)) = self.inputs.iter().find(|(i, _)| *i == id) {
-            let _ = tx.try_send(unit.to_vec()); // a slow decoder loses frames instead of stalling the session
+            let _ = tx.try_send(delimited(unit)); // a slow decoder loses frames instead of stalling the session
         }
     }
 }
@@ -167,9 +169,6 @@ mod tests {
     #[test]
     fn tiles_land_in_their_place() {
         let (w, h) = (8, 4);
-        assert_eq!(places(2, w, h), vec![(0, 0), (4, 0)]);
-        assert_eq!(places(3, 1280, 720), vec![(0, 0), (640, 0), (0, 360), (640, 360)]);
-        assert_eq!(places(2, 1280, 720), vec![(0, 180), (640, 180)]);
         let mut picture = vec![0u8; w * h * 3 / 2];
         let tile: Vec<u8> = (1..=12).collect(); // 4x2: 8 Y, 2 U, 2 V
         paste(&mut picture, w, h, &tile, 4, 2, 4, 2);
@@ -177,5 +176,11 @@ mod tests {
         assert_eq!(&picture[3 * 8 + 4..3 * 8 + 8], &[5, 6, 7, 8]);
         assert_eq!(picture[32 + 4 + 2], 9); // U row 1, column 2
         assert_eq!(picture[32 + 8 + 4 + 2], 11); // V row 1, column 2
+    }
+
+    #[test]
+    fn delimiter_goes_after_the_picture() {
+        assert_eq!(delimited(&[0, 0, 0, 1, 9, 0x10, 0, 0, 1, 0x65, 7]), [0, 0, 1, 0x65, 7, 0, 0, 0, 1, 9, 0xF0]);
+        assert_eq!(delimited(&[0, 0, 1, 0x41, 7]), [0, 0, 1, 0x41, 7, 0, 0, 0, 1, 9, 0xF0]);
     }
 }

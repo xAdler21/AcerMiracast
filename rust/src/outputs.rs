@@ -7,18 +7,21 @@
 //!     address. A client nobody has allowed yet waits in the panel and gets no picture; allowed
 //!     and turned-away ids are saved. A client that stops checking in is dropped after
 //!     CLIENT_TIMEOUT.
-//! Every presentation (hub.rs) has targets: a list of output ids, or None for the outputs marked
-//! "default" (Win+K, senders without targets). What an output shows:
-//!   - up to MAX_SPLIT foreground presentations, oldest first: one is passed through unchanged,
-//!     more are put side by side here (compose.rs), like the projector's own split;
-//!   - else the newest background presentation;
-//!   - else its standby picture, or nothing (the client then closes its window).
-//! The projector's own split cannot be used: it tells presenters apart by their IP address, and
-//! every stream from here comes from the same address.
+//! Every source (hub.rs) has a place on each target it is on, like a presenter in the projector's
+//! conference control: full screen, left or right half, one of four quarters, or background
+//! (shown full screen only while nothing else is there). A source that starts sending video goes
+//! to its targets (a list of output ids, or None for the outputs marked "default": Win+K, senders
+//! without targets) and gets a place there like a new presenter: alone in full, two side by side,
+//! then quarters (auto_place). The panel moves it anywhere (set_place); whoever was in the way is
+//! taken off. When one leaves, one left alone fills the screen and two go side by side (reflow).
+//! One source in full is passed through unchanged, anything else is put together here
+//! (compose.rs). With nothing on it a target shows its standby picture, or nothing (a client then
+//! closes its window). The projector's own split cannot be used: it tells presenters apart by
+//! their IP address, and every stream from here comes from the same address.
 //! Devices, the clients' approval and the "default" switches are saved in `store` (JSON) when
 //! there is one (systemd StateDirectory).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -34,8 +37,101 @@ use crate::hub::{Hub, SessionInfo, log};
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(35);
 /// clients and devices together; as many clients again may wait for approval
 const MAX_CLIENTS: usize = 16;
-/// presentations side by side on one output (the projector's split goes up to quarters)
-pub const MAX_SPLIT: usize = 4;
+
+/// Where a source is on a target.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    Full,
+    Left,
+    Right,
+    /// quarters: top left, top right, bottom left, bottom right
+    Q1,
+    Q2,
+    Q3,
+    Q4,
+    /// full screen while nothing else is on the target
+    Background,
+}
+
+impl Place {
+    const ALL: [Place; 8] = [Place::Full, Place::Left, Place::Right, Place::Q1, Place::Q2, Place::Q3, Place::Q4, Place::Background];
+    const QUARTERS: [Place; 4] = [Place::Q1, Place::Q2, Place::Q3, Place::Q4];
+
+    pub fn name(self) -> &'static str {
+        ["full", "left", "right", "q1", "q2", "q3", "q4", "background"][Place::ALL.iter().position(|p| *p == self).unwrap()]
+    }
+
+    pub fn parse(name: &str) -> Option<Place> {
+        Place::ALL.into_iter().find(|p| p.name() == name)
+    }
+
+    /// (x, y, width, height) in a picture of `w` x `h`, even numbers for the chroma planes; the
+    /// halves keep the picture's shape and sit in the middle, like on the projector.
+    pub fn rect(self, w: usize, h: usize) -> (usize, usize, usize, usize) {
+        let (tw, th) = (w / 2 & !1, h / 2 & !1);
+        let mid = (h - th) / 2 & !1;
+        match self {
+            Place::Full | Place::Background => (0, 0, w, h),
+            Place::Left => (0, mid, tw, th),
+            Place::Right => (tw, mid, tw, th),
+            Place::Q1 => (0, 0, tw, th),
+            Place::Q2 => (tw, 0, tw, th),
+            Place::Q3 => (0, th, tw, th),
+            Place::Q4 => (tw, th, tw, th),
+        }
+    }
+
+    fn overlaps(self, other: Place) -> bool {
+        let ((ax, ay, aw, ah), (bx, by, bw, bh)) = (self.rect(1280, 720), other.rect(1280, 720));
+        ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah
+    }
+}
+
+fn in_front(places: &[(u64, Place)]) -> Vec<Place> {
+    places.iter().map(|(_, p)| *p).filter(|p| *p != Place::Background).collect()
+}
+
+/// Where a new source goes, like a new presenter on the projector: alone in full, two side by
+/// side, then quarters; the others move to make room. None when the screen is full.
+fn auto_place(places: &mut [(u64, Place)]) -> Option<Place> {
+    if in_front(places).is_empty() {
+        return Some(Place::Full);
+    }
+    let mut trial = places.to_vec();
+    for (_, p) in trial.iter_mut().filter(|(_, p)| *p == Place::Full) {
+        *p = Place::Left;
+    }
+    let used = in_front(&trial);
+    let mut free = None;
+    if !used.iter().any(|p| Place::QUARTERS.contains(p)) {
+        free = [Place::Left, Place::Right].into_iter().find(|h| !used.contains(h));
+    }
+    if free.is_none() {
+        for (_, p) in trial.iter_mut() {
+            *p = match *p { Place::Left => Place::Q1, Place::Right => Place::Q2, other => other };
+        }
+        let used = in_front(&trial);
+        free = Place::QUARTERS.into_iter().find(|q| !used.contains(q));
+    }
+    if free.is_some() {
+        places.copy_from_slice(&trial);
+    }
+    free
+}
+
+/// After a source left: one left alone fills the screen, two go side by side.
+fn reflow(places: &mut [(u64, Place)]) {
+    let mut front: Vec<&mut Place> = places.iter_mut().map(|(_, p)| p).filter(|p| **p != Place::Background).collect();
+    match front.len() {
+        1 => *front[0] = Place::Full,
+        2 => {
+            front.sort_by_key(|p| Place::ALL.iter().position(|q| q == &**p));
+            *front[0] = Place::Left;
+            *front[1] = Place::Right;
+        }
+        _ => {}
+    }
+}
 
 /// What a client asks for when it checks in.
 #[derive(Clone, PartialEq)]
@@ -60,8 +156,12 @@ struct Target {
     /// a device's address, added in the panel
     device: Option<String>,
     out: Output,
-    /// the sessions on it, in their places
-    show: Vec<u64>,
+    /// the sources on it and where
+    places: Vec<(u64, Place)>,
+    /// sources already put here (or taken off in the panel): not placed again
+    seen: HashSet<u64>,
+    /// what it shows now
+    show: Vec<(u64, Place)>,
     mix: Option<Compositor>,
 }
 
@@ -144,7 +244,7 @@ impl Outputs {
             .into_iter()
             .map(|(name, out, standby)| Target {
                 id: "projector".into(), name, default: chosen.get("projector").copied().unwrap_or(true), standby,
-                client: None, device: None, out, show: Vec::new(), mix: None,
+                client: None, device: None, out, places: Vec::new(), seen: HashSet::new(), show: Vec::new(), mix: None,
             })
             .collect();
         let state = State { targets, clients: switches("clients"), waiting: HashMap::new(), chosen };
@@ -177,7 +277,8 @@ impl Outputs {
     fn device_target(&self, id: &str, name: &str, host: &str, default: bool, standby: bool) -> Target {
         Target {
             id: id.into(), name: name.into(), default, standby, client: None, device: Some(host.into()),
-            out: self.output(host, format!("device {id}"), standby), show: Vec::new(), mix: None,
+            out: self.output(host, format!("device {id}"), standby),
+            places: Vec::new(), seen: HashSet::new(), show: Vec::new(), mix: None,
         }
     }
 
@@ -187,7 +288,7 @@ impl Outputs {
         Target {
             id: c.id.clone(), name: c.name.clone(), default, standby: c.standby, device: None,
             out: self.output(&ip.to_string(), format!("client {}", c.id), c.standby),
-            client: Some((ip, c, Instant::now())), show: Vec::new(), mix: None,
+            client: Some((ip, c, Instant::now())), places: Vec::new(), seen: HashSet::new(), show: Vec::new(), mix: None,
         }
     }
 
@@ -204,7 +305,7 @@ impl Outputs {
     }
 
     pub fn send_video(&self, id: u64, unit: Vec<u8>, key: bool) {
-        for t in self.state.lock().unwrap().targets.iter().filter(|t| t.show.contains(&id)) {
+        for t in self.state.lock().unwrap().targets.iter().filter(|t| t.show.iter().any(|(i, _)| *i == id)) {
             match &t.mix {
                 Some(mix) => mix.feed(id, &unit),
                 None => t.out.send_video(unit.clone(), key),
@@ -214,7 +315,7 @@ impl Outputs {
 
     /// The session's sender is there but sends nothing new (a still shared screen).
     pub fn alive(&self, id: u64) {
-        for t in self.state.lock().unwrap().targets.iter().filter(|t| t.show == [id]) {
+        for t in self.state.lock().unwrap().targets.iter().filter(|t| t.mix.is_none() && t.show.first().is_some_and(|(i, _)| *i == id)) {
             t.out.alive();
         }
     }
@@ -228,26 +329,42 @@ impl Outputs {
 
     fn plan(&self, st: &mut State) {
         let sessions = self.hub.sessions();
+        let (w, h) = (self.template.width as usize, self.template.height as usize);
         for t in st.targets.iter_mut() {
-            let mine: Vec<&SessionInfo> = sessions.iter().filter(|s| t.wants(s)).collect();
-            let mut show: Vec<u64> = mine.iter().filter(|s| !s.background).map(|s| s.id).take(MAX_SPLIT).collect();
+            let before = t.places.len();
+            t.places.retain(|(id, _)| sessions.iter().any(|s| s.id == *id));
+            t.seen.retain(|id| sessions.iter().any(|s| s.id == *id));
+            if t.places.len() < before {
+                reflow(&mut t.places);
+            }
+            // a source counts once it sends video: a connection that only looks in changes nothing
+            for s in sessions.iter().filter(|s| s.playing) {
+                if t.seen.insert(s.id) && t.wants(s) {
+                    let place = if s.background { Some(Place::Background) } else { auto_place(&mut t.places) };
+                    t.places.extend(place.map(|p| (s.id, p)));
+                }
+            }
+            let mut show: Vec<(u64, Place)> = t.places.iter().copied().filter(|(_, p)| *p != Place::Background).collect();
             if show.is_empty() {
-                show.extend(mine.iter().rev().find(|s| s.background).map(|s| s.id));
+                show.extend(t.places.iter().rev().find(|(_, p)| *p == Place::Background).map(|(id, _)| (*id, Place::Full)));
             }
             if show == t.show {
                 continue;
             }
             t.mix = None;
-            if show.len() > 1 {
-                match Compositor::start(&show, t.out.clone(), self.template.width, self.template.height, self.fps) {
+            if show.len() > 1 || show.first().is_some_and(|(_, p)| *p != Place::Full) {
+                let tiles: Vec<(u64, (usize, usize, usize, usize))> = show.iter().map(|(id, p)| (*id, p.rect(w, h))).collect();
+                match Compositor::start(&tiles, t.out.clone(), w as u32, h as u32, self.fps) {
                     Ok(mix) => t.mix = Some(mix),
                     Err(e) => {
-                        log(format!("{}: no split screen ({e}), showing only the first presentation", t.name));
-                        show.truncate(1);
+                        log(format!("{}: no split screen ({e}), showing only the first source", t.name));
+                        show = vec![(show[0].0, Place::Full)];
                     }
                 }
             }
-            let names: Vec<&str> = show.iter().filter_map(|id| sessions.iter().find(|s| s.id == *id)).map(|s| s.source.as_str()).collect();
+            let names: Vec<String> = show.iter()
+                .filter_map(|(id, p)| sessions.iter().find(|s| s.id == *id).map(|s| format!("{} ({})", s.source, p.name())))
+                .collect();
             log(format!("{}: shows {}", t.name, if names.is_empty() { "nothing".to_string() } else { names.join(", ") }));
             if show.is_empty() {
                 t.out.session_ended();
@@ -378,6 +495,55 @@ impl Outputs {
         Ok(())
     }
 
+    /// Panel: put a source on a target at `place`, or take it off (None). One in full screen moves
+    /// to the other half or a quarter, halves become quarters; whoever is still in the way is taken
+    /// off that target. Full screen takes everybody else off.
+    pub fn set_place(&self, session: u64, target: &str, place: Option<Place>) -> Result<(), String> {
+        let s = self.hub.session(session).ok_or("Diese Übertragung läuft nicht mehr")?;
+        let mut st = self.state.lock().unwrap();
+        let t = st.targets.iter_mut().find(|t| t.id == target).ok_or("Dieses Ziel ist nicht mehr da")?;
+        t.seen.insert(session);
+        let had = t.places.iter().any(|(id, _)| *id == session);
+        t.places.retain(|(id, _)| *id != session);
+        match place {
+            None if had => reflow(&mut t.places),
+            None => {}
+            Some(Place::Background) => t.places.push((session, Place::Background)),
+            Some(p) => {
+                // make room like the projector: full screen moves to the other half, halves to quarters
+                for (_, q) in t.places.iter_mut() {
+                    *q = match (*q, p) {
+                        (Place::Full, Place::Left) => Place::Right,
+                        (Place::Full, Place::Right) => Place::Left,
+                        (Place::Full, Place::Q1) => Place::Q2,
+                        (Place::Full, x) if Place::QUARTERS.contains(&x) => Place::Q1,
+                        (Place::Left, x) if Place::QUARTERS.contains(&x) => if x == Place::Q1 { Place::Q3 } else { Place::Q1 },
+                        (Place::Right, x) if Place::QUARTERS.contains(&x) => if x == Place::Q2 { Place::Q4 } else { Place::Q2 },
+                        (q, _) => q,
+                    };
+                }
+                t.places.retain(|(_, q)| *q == Place::Background || !p.overlaps(*q));
+                t.places.push((session, p));
+            }
+        }
+        log(format!("panel: '{}' on {}: {}", s.source, t.name, place.map_or("off", Place::name)));
+        self.plan(&mut st);
+        Ok(())
+    }
+
+    /// A sender connected again (a restarted share): the new session takes the old one's places.
+    pub fn replace(&self, old: u64, new: u64) {
+        let mut st = self.state.lock().unwrap();
+        for t in st.targets.iter_mut() {
+            if t.seen.contains(&old) {
+                t.seen.insert(new);
+            }
+            for (id, _) in t.places.iter_mut().filter(|(id, _)| *id == old) {
+                *id = new;
+            }
+        }
+    }
+
     /// Panel: does this output get presentations without targets (Win+K)?
     pub fn set_default(&self, id: &str, on: bool) -> Result<(), String> {
         let mut st = self.state.lock().unwrap();
@@ -390,17 +556,21 @@ impl Outputs {
         Ok(())
     }
 
-    /// The outputs a session goes to.
+    /// The outputs a session is on.
     pub fn targets_of(&self, s: &SessionInfo) -> Vec<String> {
-        self.state.lock().unwrap().targets.iter().filter(|t| t.wants(s)).map(|t| t.id.clone()).collect()
+        self.state.lock().unwrap().targets.iter().filter(|t| t.places.iter().any(|(id, _)| *id == s.id)).map(|t| t.id.clone()).collect()
     }
 
-    /// Sessions on the outputs in `targets` (None: the default ones) that already show MAX_SPLIT
-    /// presentations; empty if a new foreground presentation still fits everywhere.
+    /// Sessions on the outputs in `targets` (None: the default ones) that are full (four in front);
+    /// empty if a new foreground source still gets a place everywhere.
     pub fn full(&self, targets: &Option<Vec<String>>) -> Vec<u64> {
         let st = self.state.lock().unwrap();
         let wanted = |t: &&Target| targets.as_ref().map_or(t.default, |l| l.contains(&t.id));
-        let mut ids: Vec<u64> = st.targets.iter().filter(wanted).filter(|t| t.show.len() >= MAX_SPLIT).flat_map(|t| t.show.clone()).collect();
+        let mut ids: Vec<u64> = st.targets.iter().filter(wanted)
+            .filter(|t| auto_place(&mut t.places.clone()).is_none())
+            .flat_map(|t| t.places.iter().filter(|(_, p)| *p != Place::Background).map(|(id, _)| *id))
+            .collect();
+        ids.sort_unstable();
         ids.dedup();
         ids
     }
@@ -415,12 +585,13 @@ impl Outputs {
             .map(|t| {
                 let state = t.out.state();
                 let showing: Vec<Value> = t.show.iter()
-                    .filter_map(|id| sessions.iter().find(|s| s.id == *id))
-                    .map(|s| json!({"id": s.id, "name": s.source, "background": s.background}))
+                    .filter_map(|(id, p)| sessions.iter().find(|s| s.id == *id).map(|s| (s, p)))
+                    .map(|(s, p)| json!({"id": s.id, "name": s.source, "background": s.background, "place": p.name()}))
                     .collect();
+                let places: Vec<Value> = t.places.iter().map(|(id, p)| json!({"id": id, "place": p.name()})).collect();
                 json!({"id": t.id, "name": t.name, "kind": t.kind(), "address": t.address(),
                        "connected": matches!(state.as_str(), "Präsentation" | "Wartebild"),
-                       "default": t.default, "standby": t.standby, "state": state, "showing": showing})
+                       "default": t.default, "standby": t.standby, "state": state, "showing": showing, "places": places})
             })
             .collect()
     }
@@ -458,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn presentations_go_where_they_are_sent() {
+    fn sources_get_places_like_presenters() {
         let hub = Hub::new("none");
         let o = Outputs::new(hub.clone(), template(), 30, None, None);
         let ip: IpAddr = "127.0.0.2".parse().unwrap();
@@ -470,26 +641,87 @@ mod tests {
         assert!(o.client_seen("127.0.0.3".parse().unwrap(), tv("TV")).is_err()); // id taken
         assert!(o.client_seen(ip, CheckIn { id: "Projector".into(), ..tv("x") }).is_err());
 
-        let shows = |o: &Outputs| o.status()[0]["showing"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let places = |o: &Outputs| -> Vec<(u64, String)> {
+            o.status()[0]["places"].as_array().unwrap().iter()
+                .map(|p| (p["id"].as_u64().unwrap(), p["place"].as_str().unwrap().to_string())).collect()
+        };
+        let are = |list: &[(u64, &str)]| -> Vec<(u64, String)> { list.iter().map(|(i, p)| (*i, p.to_string())).collect() };
         let lyrics = session(&hub, "Lyrics", Some(&["tv"]), true);
-        let laptop = session(&hub, "Laptop", None, false); // Win+K: default outputs only
+        let laptop = session(&hub, "Laptop", None, false); // Win+K: default outputs only, the TV is none
         o.refresh();
-        assert_eq!(shows(&o), ["Lyrics"]);
+        assert_eq!(places(&o), are(&[(lyrics, "background")]));
+        assert_eq!(o.status()[0]["showing"][0]["name"], "Lyrics");
         let pult = session(&hub, "Pult-PC", Some(&["tv"]), false);
         o.refresh();
-        assert_eq!(shows(&o), ["Pult-PC"]); // the background sender steps aside
-        o.set_default("tv", true).unwrap();
-        // two in front: split screen (needs ffmpeg) or, without it, the first one
-        assert!(shows(&o).starts_with(&["Laptop".to_string()]));
-        assert_eq!(o.targets_of(&hub.session(laptop).unwrap()), ["tv"]);
-        assert!(o.full(&Some(vec!["tv".into()])).is_empty());
-        hub.end_session(pult);
-        hub.end_session(laptop);
+        assert_eq!(places(&o), are(&[(lyrics, "background"), (pult, "full")]));
+        assert_eq!(o.status()[0]["showing"][0]["name"], "Pult-PC"); // the background steps aside
+
+        o.set_default("tv", true).unwrap(); // only new sources come
+        let second = session(&hub, "Laptop 2", None, false);
         o.refresh();
-        assert_eq!(shows(&o), ["Lyrics"]);
-        hub.end_session(lyrics);
+        assert_eq!(places(&o), are(&[(lyrics, "background"), (pult, "left"), (second, "right")]));
+        assert_eq!(o.targets_of(&hub.session(second).unwrap()), ["tv"]);
+        assert!(o.targets_of(&hub.session(laptop).unwrap()).is_empty());
+        let third = session(&hub, "Laptop 3", None, false);
+        let fourth = session(&hub, "Laptop 4", None, false);
         o.refresh();
-        assert!(shows(&o).is_empty());
+        assert_eq!(places(&o), are(&[(lyrics, "background"), (pult, "q1"), (second, "q2"), (third, "q3"), (fourth, "q4")]));
+        assert_eq!(o.full(&Some(vec!["tv".into()])), [pult, second, third, fourth]);
+        let fifth = session(&hub, "Laptop 5", None, false);
+        o.refresh();
+        assert!(o.targets_of(&hub.session(fifth).unwrap()).is_empty()); // no room
+
+        // the panel moves them around; whoever is in the way is taken off
+        o.set_place(laptop, "tv", Some(Place::Full)).unwrap();
+        assert_eq!(places(&o), are(&[(lyrics, "background"), (laptop, "full")]));
+        o.set_place(pult, "tv", Some(Place::Left)).unwrap();
+        assert_eq!(places(&o), are(&[(lyrics, "background"), (laptop, "right"), (pult, "left")])); // makes room
+        o.set_place(second, "tv", Some(Place::Q4)).unwrap();
+        assert_eq!(places(&o), are(&[(lyrics, "background"), (laptop, "q2"), (pult, "q1"), (second, "q4")]));
+        o.set_place(third, "tv", Some(Place::Left)).unwrap(); // in the way of the two on the left
+        assert_eq!(places(&o), are(&[(lyrics, "background"), (laptop, "q2"), (second, "q4"), (third, "left")]));
+        o.set_place(laptop, "tv", None).unwrap();
+        hub.end_session(third);
+        o.refresh();
+        assert_eq!(places(&o), are(&[(lyrics, "background"), (second, "full")])); // alone: full screen
+        o.set_place(second, "tv", None).unwrap();
+        o.refresh();
+        assert_eq!(places(&o), are(&[(lyrics, "background")])); // taken off stays off
+        assert!(o.set_place(second, "nirgends", Some(Place::Full)).is_err());
+
+        // a sender that connects again keeps its place
+        o.set_place(fourth, "tv", Some(Place::Right)).unwrap();
+        let again = session(&hub, "Laptop 4", None, false);
+        o.replace(fourth, again);
+        hub.end_session(fourth);
+        o.refresh();
+        assert_eq!(places(&o), are(&[(lyrics, "background"), (again, "right")]));
+        for id in [lyrics, laptop, second, fifth, again] {
+            hub.end_session(id);
+        }
+        o.refresh();
+        assert!(places(&o).is_empty());
+        assert!(o.status()[0]["showing"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn auto_places_and_reflow() {
+        use Place::*;
+        let mut p = vec![(1, Full)];
+        assert_eq!(auto_place(&mut p), Some(Right));
+        assert_eq!(p, [(1, Left)]);
+        let mut p = vec![(1, Left), (2, Q2)]; // set by hand: left half and a quarter
+        assert_eq!(auto_place(&mut p), Some(Q3));
+        assert_eq!(p, [(1, Q1), (2, Q2)]);
+        let mut p = vec![(1, Q1), (2, Q2), (3, Q3), (4, Q4)];
+        assert_eq!(auto_place(&mut p), None);
+        assert_eq!(p[0], (1, Q1)); // nothing moved
+        let mut p = vec![(1, Q4), (9, Background), (2, Q1)];
+        reflow(&mut p);
+        assert_eq!(p, [(1, Right), (9, Background), (2, Left)]);
+        assert!(Left.overlaps(Q1) && Left.overlaps(Q3) && !Left.overlaps(Right) && !Left.overlaps(Q4) && Full.overlaps(Q4));
+        assert_eq!(Right.rect(1280, 720), (640, 180, 640, 360));
+        assert_eq!(Place::parse("q3"), Some(Q3));
     }
 
     #[test]

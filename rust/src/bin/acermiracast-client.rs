@@ -117,6 +117,18 @@ fn check_in(server: &str, a: &Args) -> Result<(String, Option<bool>), String> {
     Ok((room, if v["state"] == "waiting" { None } else { Some(v["default"] == true) }))
 }
 
+// ---- picture ---------------------------------------------------------------------------------
+
+/// One access unit with an access unit delimiter after it instead of before it: ffmpeg's H.264
+/// parser hands a picture on only when it sees the start of the next one, which with a still
+/// screen (one picture a second) is a second late.
+fn delimited(unit: &[u8]) -> Vec<u8> {
+    let body = [&[0u8, 0, 0, 1, 9][..], &[0, 0, 1, 9]].iter()
+        .find(|aud| unit.starts_with(aud) && unit.len() > aud.len())
+        .map_or(unit, |aud| &unit[aud.len() + 1..]);
+    [body, &[0, 0, 0, 1, 9, 0xF0]].concat()
+}
+
 // ---- control channel (TCP 63630) ---------------------------------------------------------------
 
 fn frame(text: &str) -> Vec<u8> {
@@ -202,7 +214,9 @@ fn udp(sock: UdpSocket, name: String) {
 fn player(fullscreen: bool) -> std::io::Result<Child> {
     let mut cmd = Command::new("ffplay");
     // -framerate above the real rate: every frame is shown as soon as it is decoded
-    cmd.args(["-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-framedrop",
+    // no "-fflags nobuffer": it throws away what was read for probing, the first key frame, and the
+    // window stays black until the next one
+    cmd.args(["-hide_banner", "-loglevel", "error", "-flags", "low_delay", "-framedrop",
               "-probesize", "32", "-analyzeduration", "0", "-f", "h264", "-framerate", "60",
               "-window_title", "AcerMiracast"]);
     if fullscreen {
@@ -249,7 +263,7 @@ fn picture(mut s: TcpStream, fullscreen: bool) {
                     }
                 }
                 if let Some(stdin) = shown.as_mut().and_then(|c| c.stdin.as_mut()) {
-                    if stdin.write_all(&body[24..]).is_err() {
+                    if stdin.write_all(&delimited(&body[24..])).is_err() {
                         println!("Bildfenster geschlossen, Client beendet");
                         exit(0);
                     }
@@ -331,5 +345,6 @@ mod tests {
         assert_eq!(id_from("TV Wohnzimmer"), "tv-wohnzimmer");
         assert_eq!(id_from("  Rack-PC!! "), "rack-pc");
         assert_eq!(id_from("ÄÖÜ"), "client");
+        assert_eq!(delimited(&[0, 0, 0, 1, 9, 0x10, 0, 0, 1, 0x65]), [0, 0, 1, 0x65, 0, 0, 0, 1, 9, 0xF0]);
     }
 }

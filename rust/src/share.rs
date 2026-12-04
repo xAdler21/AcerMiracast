@@ -7,7 +7,7 @@
 //!   text   {"type":"hello","name":"Pult-PC","targets":["tv"],"background":false,"takeover":false}
 //!          first message. targets: output ids (outputs.rs), without them the default outputs.
 //!          background: shown only where nobody else presents. takeover: end the presentations
-//!          on outputs that are full (MAX_SPLIT side by side) instead of answering "busy".
+//!          on outputs that are full (four side by side) instead of answering "busy".
 //!   binary 0x01 flags(1: key frame) pts_us(u64 BE) | H.264 access unit (Annex B)
 //!   binary 0x02 channels(u8) pts_us(u64 BE) rate(u32 BE) | PCM s16 little endian, interleaved
 //! Messages to the browser (text):
@@ -63,7 +63,7 @@ pub fn serve(mut stream: TcpStream, mut reader: BufReader<TcpStream>, key: &str,
         .map(|list| list.iter().filter_map(Value::as_str).take(16).map(|t| t.chars().take(32).collect()).collect());
     let background = hello["background"] == true;
 
-    // an output that already shows MAX_SPLIT presentations: "busy", or end them if the sender agreed
+    // an output that already shows four sources: "busy", or end them if the sender agreed
     let full = match (&output, background) {
         (Some(o), false) => o.full(&targets),
         _ => Vec::new(),
@@ -85,7 +85,8 @@ pub fn serve(mut stream: TcpStream, mut reader: BufReader<TcpStream>, key: &str,
     }
     let stop = Arc::new(AtomicBool::new(false));
     let info = SessionInfo {
-        id: 0, source: name.clone(), ip: format!("{peer} (geteilt)"), playing: true, started: Instant::now(),
+        // playing once video comes: a connection that only looks in does not change the outputs
+        id: 0, source: name.clone(), ip: format!("{peer} (geteilt)"), playing: false, started: Instant::now(),
         frames: 0, video: "direkt vom Sender".into(), targets, background,
     };
     let id = hub.begin_session(info, stop.clone());
@@ -144,7 +145,23 @@ fn run(id: u64, stream: &mut TcpStream, reader: &mut BufReader<TcpStream>, frame
         last_message = Instant::now();
         match msg {
             Message::Binary(mut b) if b.len() > 10 && b[0] == 1 => {
-                got_video = true;
+                if !got_video {
+                    got_video = true;
+                    // the same sender connected again (a restarted share): this one takes the old one's place
+                    if let Some(me) = hub.session(id) {
+                        for old in hub.sessions().iter().filter(|s| s.id != id && s.source == me.source && s.ip == me.ip) {
+                            log(format!("share: '{}' connected again, the new connection replaces the old one", me.source));
+                            if let Some(out) = &output {
+                                out.replace(old.id, id);
+                            }
+                            hub.stop_session(old.id);
+                        }
+                    }
+                    hub.update_session(id, |s| s.playing = true);
+                    if let Some(out) = &output {
+                        out.refresh();
+                    }
+                }
                 pipeline.feed_h264(&mut b[10..]);
             }
             Message::Binary(b) if b.len() > 14 && b[0] == 2 => {

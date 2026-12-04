@@ -266,6 +266,9 @@ impl Session {
                     }
                     "PLAY" => {
                         hub.update_session(self.id, |s| s.playing = true);
+                        if let Some(o) = &output {
+                            o.refresh();
+                        }
                         log("RTSP: PLAY accepted, stream is running");
                     }
                     "TEARDOWN" => {

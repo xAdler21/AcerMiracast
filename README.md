@@ -103,7 +103,7 @@ page ends it):
 
 | Page | Content |
 |---|---|
-| `/` | power, hide, freeze, inputs (shown also while the projector is off), screen sharing, Streams (sources x targets: what goes where, "Beenden", previews, sound level), Ziele (status of every target, add a device by address, allow or turn away clients, remove), volume of the transmission, disconnecting presenters, requests of other presenters |
+| `/` | power, hide, freeze, inputs (shown also while the projector is off), screen sharing, Streams (sources x targets: where each source is on each target, "Beenden", previews, sound level), Ziele (status of every target, "Neue Quellen", add a device by address, allow or turn away clients, remove), volume of the transmission, disconnecting presenters, requests of other presenters |
 | `/wall` | for a wall tablet: the same as `/` without the "Verwaltung" button and without screen sharing, plus the status of the beacon box ("Funk-Sender", read only) |
 | `/admin` | everything else, nothing twice: picture settings, remote-control keys, split screen and moderator, AirView (screenshot of what the projector shows), administration of the Acer web interface and the EZCast module, sound target, beacon box and Wi-Fi Direct mode |
 
@@ -138,34 +138,47 @@ projector, all driven by the same code (`rust/src/ezdisplay.rs`):
 The panel's start page has two cards for this:
 
 - **Streams**: a table, one row per source and one column per target, with the target's status
-  in its header (what it shows, standby picture, connecting, free, error). "an"/"aus" in a cell
-  sends that source there or not; "Beenden" ends the source. The first row, "Win+K und Teilen",
-  sets the targets for new sources without their own targets (the projector; a client unless
-  started with `--default-off`; a device as chosen when adding it). Below the table: a live
-  preview of every source.
-- **Ziele**: every target with its status and "Entfernen", clients waiting for "Zulassen" or
-  "Ablehnen", and the form "Gerät hinzufügen" (name, IP address, "Win+K und Teilen hierher",
-  standby picture). The wall tablet page (`/wall`) shows Streams but not this card.
+  in its header (what it shows, standby picture, connecting, free, error). The menu in a cell
+  says where the source is on that target, like the conference control of the Acer software:
+  "–" (not there), "Vollbild", "Links", "Rechts", "Oben links", "Oben rechts", "Unten links",
+  "Unten rechts", or "Hintergrund" (full screen while nothing else is on the target). "Beenden"
+  ends the source. Below the table: a preview of every source (a still picture a second).
+- **Ziele**: every target with its status, "Neue Quellen: an/aus" and "Entfernen", clients
+  waiting for "Zulassen" or "Ablehnen", and the form "Gerät hinzufügen" (name, IP address, "Neue
+  Quellen hierher", standby picture). The wall tablet page (`/wall`) shows Streams but not this
+  card.
 
-Devices, allowed and turned-away clients and the "Win+K und Teilen" switches are saved in
+Devices, allowed and turned-away clients and the "Neue Quellen" switches are saved in
 `/var/lib/acermiracast/outputs.json` (systemd `StateDirectory`, set up by `install.sh`) and
 survive restarts and updates. Without a state directory (a test run by hand) they last until the
-receiver stops. Which source goes where is not saved: a source's targets end with it.
+receiver stops. Where a source is shown is not saved: it ends with the source.
 
-What a target shows (`rust/src/outputs.rs`):
+Where a source goes (`rust/src/outputs.rs`):
 
-1. the foreground presentations sent to it, oldest first, up to four: one goes through unchanged,
-   two or more are put side by side in the VM like the projector's own split (two as halves,
-   three or four as quarters; `rust/src/compose.rs`: one ffmpeg decodes and scales each, a timer
-   composes the newest tiles at 30 fps, one ffmpeg encodes H.264 CBP; a tile that sends nothing
-   new keeps its last picture);
-2. else the newest background presentation sent to it;
-3. else its standby picture, or nothing at all if it has none (a client then closes its window).
+1. Once it sends video (a connection that only looks in changes nothing), a source goes to its
+   targets: those in its `targets` (`/api/share`), else the targets with "Neue Quellen: an" (the
+   projector at first; a client unless started with `--default-off`; a device as chosen when
+   adding it). There it gets a place like a new presenter on the projector: alone in full
+   screen, two side by side, three or four in quarters (the others move to make room); with four
+   there it waits off screen. A background source goes to "Hintergrund".
+2. The menu moves it anywhere. Who is in full screen moves to the other half or a quarter,
+   halves become quarters, and whoever is still in the way is taken off that target. "Vollbild"
+   takes everybody else off. A source taken off stays off.
+3. When a source leaves, one left alone fills the screen again and two go side by side.
+4. A sender that connects again with the same name from the same address (a restarted share)
+   replaces its old connection and keeps its places.
+
+One source in full screen goes through unchanged. Anything else is put together in the VM
+(`rust/src/compose.rs`: one ffmpeg decodes and scales each source into its tile, keeping its
+shape; a timer composes the newest tiles at 30 fps; one ffmpeg encodes H.264 CBP; a tile that
+sends nothing new keeps its last picture). A new tile is black until its source sends a key frame
+(the receiver asks every source for one). With nothing on it a target shows its standby picture,
+or nothing at all if it has none (a client then closes its window).
 
 The projector's own split is not used: it tells presenters apart by their IP address
 (`conference_control.cgi ... ip_address=`), and every stream from the VM comes from the same
-address. Composing in the VM needs ffmpeg there; without it an output shows only the first
-presentation.
+address. Composing in the VM needs ffmpeg there; without it a target shows only the first
+source, in full screen.
 
 Every Win+K laptop needs its own UDP port for RTP: 50000, 50001, ... 50003 (`install.sh` opens
 them in ufw; after a hub update without `install.sh` only the first laptop gets through ufw).
@@ -182,7 +195,7 @@ itself). The first message is text:
 ```
 
 - `targets`: output ids (`projector`, the `--id` of a client, the id the panel made from a
-  device's name); missing or null = the outputs switched on in the row "Win+K und Teilen". Ids of
+  device's name); missing or null = the outputs with "Neue Quellen: an". Ids of
   outputs that are not there yet are kept: the presentation appears when the output checks in.
 - `background`: shown on an output only while no foreground presentation is there; not counted in
   the split. Changing it takes a new connection.
@@ -202,10 +215,13 @@ the clients still waiting for "Zulassen"):
 ```json
 {"outputs": [{"id": "tv", "name": "TV", "kind": "client", "address": "10.1.34.177", "connected": true,
               "default": false, "standby": false, "state": "Präsentation",
-              "showing": [{"id": 7, "name": "Pult-PC", "background": false}]}]}
+              "places": [{"id": 7, "place": "full"}],
+              "showing": [{"id": 7, "name": "Pult-PC", "background": false, "place": "full"}]}]}
 ```
 
-`kind`: `projector`, `device` or `client`. `state`: `Präsentation`, `Wartebild`, `verbindet …`,
+`kind`: `projector`, `device` or `client`. `places`: every source on the target and where
+(`full`, `left`, `right`, `q1`..`q4` for top left, top right, bottom left, bottom right,
+`background`); `showing`: what is on screen now. `state`: `Präsentation`, `Wartebild`, `verbindet …`,
 `Fehler: …` or empty (not connected; a target without standby picture connects only when there
 is something to show).
 
@@ -263,8 +279,8 @@ installed (`apt install ffmpeg`); without a desktop under cage, for example
 3. The VM passes the video to the projector unchanged, like the Win+K passthrough; it only lowers
    `level_idc` in the SPS to 3.1 (hardware encoders write 4.1).
 
-The share is one more source (see "Streams"): it goes to the targets switched on in the row
-"Win+K und Teilen", next to whoever presents there. Only where four already show, the panel asks
+The share is one more source (see "Streams"): it goes to the targets with "Neue Quellen: an",
+next to whoever presents there. Only where four already show, the panel asks
 first and ends those (anybody may take over). The WebSocket only accepts pages of the panel itself
 (Origin = Host) and programs (no Origin).
 

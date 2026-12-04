@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use crate::Config;
 use crate::admin;
 use crate::ezdisplay::{Output, Remote};
-use crate::outputs::{CheckIn, Outputs};
+use crate::outputs::{CheckIn, Outputs, Place};
 use crate::share::{self, ShareOptions};
 use crate::http::{self, acer_post};
 use crate::hub::{Hub, log};
@@ -174,14 +174,13 @@ impl Monitor {
             let id = value.parse().unwrap_or(0);
             return if self.hub.stop_session(id) { Ok(Value::Null) } else { Err("Diese Übertragung läuft nicht mehr".into()) };
         }
-        if action == "session_targets" {
-            let id: u64 = value.parse().unwrap_or(0);
-            let list: Vec<String> = fields["targets"].as_array().ok_or("Ziele fehlen")?
-                .iter().filter_map(Value::as_str).take(16).map(String::from).collect();
-            self.hub.session(id).ok_or("Diese Übertragung läuft nicht mehr")?;
-            self.hub.update_session(id, |s| s.targets = Some(list));
-            self.outputs.refresh();
-            return Ok(Value::Null);
+        if action == "session_place" {
+            let target = fields["target"].as_str().unwrap_or("");
+            let place = match fields["place"].as_str().unwrap_or("") {
+                "" => None,
+                name => Some(Place::parse(name).ok_or("Unbekannter Platz")?),
+            };
+            return self.outputs.set_place(value.parse().unwrap_or(0), target, place).map(|_| Value::Null);
         }
         if action == "output_default" {
             return self.outputs.set_default(value, fields["on"] == true).map(|_| Value::Null);
