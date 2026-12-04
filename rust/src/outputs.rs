@@ -351,16 +351,21 @@ impl Outputs {
             if show == t.show {
                 continue;
             }
-            t.mix = None;
+            // a running split screen only moves its tiles: its picture goes on without a new key frame
+            let mut continued = false;
             if show.len() > 1 || show.first().is_some_and(|(_, p)| *p != Place::Full) {
                 let tiles: Vec<(u64, (usize, usize, usize, usize))> = show.iter().map(|(id, p)| (*id, p.rect(w, h))).collect();
-                match Compositor::start(&tiles, t.out.clone(), w as u32, h as u32, self.fps) {
-                    Ok(mix) => t.mix = Some(mix),
-                    Err(e) => {
-                        log(format!("{}: no split screen ({e}), showing only the first source", t.name));
-                        show = vec![(show[0].0, Place::Full)];
-                    }
+                let result = match t.mix.as_mut() {
+                    Some(mix) => mix.set_layout(&tiles).map(|()| continued = true),
+                    None => Compositor::start(&tiles, t.out.clone(), w as u32, h as u32, self.fps).map(|mix| t.mix = Some(mix)),
+                };
+                if let Err(e) = result {
+                    log(format!("{}: no split screen ({e}), showing only the first source", t.name));
+                    (t.mix, continued) = (None, false);
+                    show = vec![(show[0].0, Place::Full)];
                 }
+            } else {
+                t.mix = None;
             }
             let names: Vec<String> = show.iter()
                 .filter_map(|(id, p)| sessions.iter().find(|s| s.id == *id).map(|s| format!("{} ({})", s.source, p.name())))
@@ -369,7 +374,9 @@ impl Outputs {
             if show.is_empty() {
                 t.out.session_ended();
             } else {
-                t.out.restart();
+                if !continued {
+                    t.out.restart();
+                }
                 self.hub.request_idr();
             }
             t.show = show;

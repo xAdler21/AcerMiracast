@@ -103,9 +103,9 @@ page ends it):
 
 | Page | Content |
 |---|---|
-| `/` | power, hide, freeze, inputs (shown also while the projector is off), screen sharing, Streams (sources x targets: where each source is on each target, "Beenden", previews, sound level), Ziele (status of every target, "Neue Quellen", add a device by address, allow or turn away clients, remove), volume of the transmission, disconnecting presenters, requests of other presenters |
+| `/` | power, hide, freeze, inputs (shown also while the projector is off), screen sharing, Streams (sources x targets: where each source is on each target, "Beenden", previews, sound level), volume of the transmission, disconnecting presenters, requests of other presenters |
 | `/wall` | for a wall tablet: the same as `/` without the "Verwaltung" button and without screen sharing, plus the status of the beacon box ("Funk-Sender", read only) |
-| `/admin` | everything else, nothing twice: picture settings, remote-control keys, split screen and moderator, AirView (screenshot of what the projector shows), administration of the Acer web interface and the EZCast module, sound target, beacon box and Wi-Fi Direct mode |
+| `/admin` | everything else, nothing twice: Ziele (status of every target, "Neue Quellen", add a device by address, allow or turn away clients, remove), picture settings, remote-control keys, split screen and moderator, AirView (screenshot of what the projector shows), administration of the Acer web interface and the EZCast module, sound target, beacon box and Wi-Fi Direct mode |
 
 The admin page shows its sections also while the projector is off, with a note: switched off it
 is not on the network, so nothing of it can be read or changed then.
@@ -145,8 +145,8 @@ The panel's start page has two cards for this:
   ends the source. Below the table: a preview of every source (a still picture a second).
 - **Ziele**: every target with its status, "Neue Quellen: an/aus" and "Entfernen", clients
   waiting for "Zulassen" or "Ablehnen", and the form "Gerät hinzufügen" (name, IP address, "Neue
-  Quellen hierher", standby picture). The wall tablet page (`/wall`) shows Streams but not this
-  card.
+  Quellen hierher", standby picture). This card is in the Verwaltung (`/admin`); `/` and `/wall`
+  show Streams only.
 
 Devices, allowed and turned-away clients and the "Neue Quellen" switches are saved in
 `/var/lib/acermiracast/outputs.json` (systemd `StateDirectory`, set up by `install.sh`) and
@@ -171,9 +171,19 @@ Where a source goes (`rust/src/outputs.rs`):
 One source in full screen goes through unchanged. Anything else is put together in the VM
 (`rust/src/compose.rs`: one ffmpeg decodes and scales each source into its tile, keeping its
 shape; a timer composes the newest tiles at 30 fps; one ffmpeg encodes H.264 CBP; a tile that
-sends nothing new keeps its last picture). A new tile is black until its source sends a key frame
-(the receiver asks every source for one). With nothing on it a target shows its standby picture,
-or nothing at all if it has none (a client then closes its window).
+sends nothing new keeps its last picture). Moving sources only moves their tiles: the encoder
+keeps running, and a source whose tile keeps its size keeps its picture. A new tile is black
+until its source sends a key frame (the receiver asks every source for one). With nothing on it a
+target shows its standby picture, or nothing at all if it has none (a client then closes its
+window).
+
+A target never falls behind: a picture that waited more than 0.3 s for it (a client PC too busy to
+show all pictures, a slow network) is dropped, and the target goes on at the next key frame, which
+the receiver asks the sources for. The log then says `device does not keep up`; the client says
+`ffplay kommt nicht hinterher` when its player takes pictures slowly.
+
+An open panel page reloads itself when the receiver has been updated with a new page (not while
+that browser shares its screen).
 
 The projector's own split is not used: it tells presenters apart by their IP address
 (`conference_control.cgi ... ip_address=`), and every stream from the VM comes from the same
@@ -236,7 +246,7 @@ picture window ends the client. Picture only: the projector protocol carries no 
 
 Every 10 s the client checks in with the receiver (`POST /api/client`,
 `{"id", "name", "standby", "default"}`, answer `{"ok", "state": "waiting" | "active", "default",
-"room"}`). A new id waits until somebody presses "Zulassen" under "Ziele" in the panel (the client
+"room"}`). A new id waits until somebody presses "Zulassen" under "Ziele" in the panel's Verwaltung (`/admin`) (the client
 prints "wartet auf Freigabe"); that is saved, so it happens once per id. Then the receiver takes
 the client's address from the check-in and connects to it like to the projector. "Ablehnen" keeps
 the id out (the client prints "Im Panel abgelehnt"); "Entfernen" forgets it, so a client that is

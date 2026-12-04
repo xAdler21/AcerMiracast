@@ -6,6 +6,7 @@
 <title>Beamer</title>
 <style>
   :root {
+    color-scheme: dark; /* native parts (the open list of a menu, scroll bars) dark too */
     --bg: #0b0e10; --surface: #12171a; --raised: #182024; --border: #26323a; --text: #dde6ea;
     --muted: #7d919a; --accent: #1fd1c1; --accent-ink: #001d1a; --up: #4ade80; --degraded: #facc15;
     --down: #f8545c; --unknown: #56666e;
@@ -90,9 +91,11 @@
   .matrix small { display: block; color: var(--muted); font-weight: 400; font-size: .82rem; }
   .matrix .dot { display: inline-block; margin-right: 6px; }
   .matrix button { min-width: 64px; padding: 8px 12px; }
-  .matrix select { font: inherit; color: var(--muted); background: var(--bg); border: 1px solid var(--border);
-       padding: 8px; min-width: 8.5em; min-height: 44px; }
+  .matrix select { font: inherit; color: var(--muted); background: var(--raised); border: 1px solid var(--border);
+       padding: 8px; min-width: 8.5em; min-height: 44px; cursor: pointer; }
+  .matrix select:hover { border-color: var(--accent); }
   .matrix select.on { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+  select option { background: var(--surface); color: var(--text); font-weight: 400; }
   .previews { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); margin-top: 12px; }
   .previews figure { margin: 0; }
   .previews img { max-width: 640px; }
@@ -134,7 +137,7 @@
   </section>
   <section class="wide open-only" id="share-sec">
     <h2><span class="dot" id="share-dot"></span>Bildschirm teilen<span class="state" id="share-state"></span></h2>
-    <p class="note">Zeigt den Bildschirm dieses PCs ohne Win+K auf den Zielen mit „Neue Quellen: an“ (unten bei
+    <p class="note">Zeigt den Bildschirm dieses PCs ohne Win+K auf den Zielen mit „Neue Quellen: an“ (Verwaltung,
       „Ziele“); wohin genau, stellst du danach bei „Streams“ um. Den Bildschirm oder das Fenster wählst du im
       Fenster des Browsers.</p>
     <div class="share-row">
@@ -157,9 +160,9 @@
     <p class="note manage">Jede Zeile ist eine Quelle (Win+K, „Bildschirm teilen“, Programme), jede Spalte ein Ziel.
       Im Feld wählst du wie in der Acer-Software, wo die Quelle auf dem Ziel zu sehen ist: Vollbild, Links, Rechts
       oder ein Viertel; wer dort im Weg ist, geht von diesem Ziel. „Hintergrund“ ist nur zu sehen, solange sonst
-      nichts auf dem Ziel ist. Neue Quellen kommen auf die Ziele mit „Neue Quellen: an“ (unten bei „Ziele“).</p>
+      nichts auf dem Ziel ist. Neue Quellen kommen auf die Ziele mit „Neue Quellen: an“ (Verwaltung, „Ziele“).</p>
     <div class="matrix-wrap" id="r-matrix"></div>
-    <p class="note" id="r-none" hidden>Noch kein Ziel: unten bei „Ziele“ eins hinzufügen.</p>
+    <p class="note" id="r-none" hidden>Noch kein Ziel: in der Verwaltung bei „Ziele“ eins hinzufügen.</p>
     <div class="previews" id="r-previews"></div>
     <div class="share-row" id="r-audio" hidden>
       <span class="note">Ton <span id="r-audio-src"></span></span>
@@ -170,7 +173,7 @@
     </div>
     <p class="warn" id="r-msg" role="status"></p>
   </section>
-  <section class="wide open-only manage" id="o-sec">
+  <section class="wide admin-only" id="o-sec">
     <h2><span class="dot" id="o-dot"></span>Ziele<span class="state" id="o-state">…</span></h2>
     <p class="note">Alles, was ein Bild bekommen kann: der Beamer aus der Konfiguration, Geräte, die wie ein Acer- oder
       EZCast-Beamer empfangen (hier mit Adresse hinzufügen), und PCs mit acermiracast-client. Die melden sich selbst
@@ -1342,6 +1345,11 @@ async function refresh() {
   try {
     const data = await (await fetch("/api/status", { cache: "no-store", signal: ctrl.signal })).json();
     lastStatus = data;
+    // the receiver was updated: load the new page (not while this browser shares its screen)
+    if (data.page && document.body.dataset.build && data.page !== document.body.dataset.build && !share.running) {
+      location.reload();
+      return;
+    }
     shareState();
     showMeter(data.audio);
     showAudioTarget(data.audio);

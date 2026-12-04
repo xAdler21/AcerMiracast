@@ -230,6 +230,7 @@ fn picture(mut s: TcpStream, fullscreen: bool) {
     let mut shown: Option<Child> = None;
     let mut frames = 0u64;
     let mut missing = false;
+    let mut slow = 0u64;
     let mut head = [0u8; 8];
     while s.read_exact(&mut head).is_ok() {
         let n = u32::from_le_bytes(head[4..8].try_into().unwrap()) as usize;
@@ -263,9 +264,17 @@ fn picture(mut s: TcpStream, fullscreen: bool) {
                     }
                 }
                 if let Some(stdin) = shown.as_mut().and_then(|c| c.stdin.as_mut()) {
+                    let t = std::time::Instant::now();
                     if stdin.write_all(&delimited(&body[24..])).is_err() {
                         println!("Bildfenster geschlossen, Client beendet");
                         exit(0);
+                    }
+                    // ffplay takes pictures more slowly than they come: the server then skips ahead
+                    if t.elapsed() > Duration::from_millis(100) {
+                        slow += 1;
+                        if slow.is_power_of_two() {
+                            println!("ffplay kommt nicht hinterher ({slow}× über 100 ms gewartet): Rechner ausgelastet?");
+                        }
                     }
                 }
             }
@@ -288,6 +297,9 @@ fn main() {
         })
     };
     let (control_listener, picture_listener) = (listen(CONTROL_PORT), listen(PICTURE_PORT));
+    // a small receive buffer: when ffplay falls behind the server notices at once and skips ahead,
+    // instead of seconds of video piling up here
+    let _ = socket2::SockRef::from(&picture_listener).set_recv_buffer_size(64 * 1024);
     let sock = UdpSocket::bind(("0.0.0.0", PICTURE_PORT)).unwrap_or_else(|e| {
         eprintln!("UDP-Port {PICTURE_PORT} ist nicht frei ({e})");
         exit(1)
@@ -310,7 +322,7 @@ fn main() {
     let mut last = String::new();
     loop {
         let now = match check_in(&a.server, &a) {
-            Ok((room, None)) => format!("bei „{room}“ gemeldet als Ausgang {}: wartet auf Freigabe im Panel (Streams, Ziele)", a.id),
+            Ok((room, None)) => format!("bei „{room}“ gemeldet als Ausgang {}: wartet auf Freigabe im Panel (Verwaltung, Ziele)", a.id),
             Ok((room, Some(true))) => format!("angemeldet bei „{room}“ als Ausgang {}: zeigt auch Win+K", a.id),
             Ok((room, Some(false))) => format!("angemeldet bei „{room}“ als Ausgang {}: zeigt nur, was hierher geschickt wird", a.id),
             Err(e) => format!("Server {} nicht erreichbar: {e}", a.server),

@@ -135,8 +135,14 @@ pub enum Remote {
     AnswerGuest { ip: String, allow: bool },
 }
 
+/// A picture that waited longer than this for the device is not sent any more: the output skips to
+/// the next key frame (and asks the sources for one) instead of falling further and further behind
+/// a device that shows fewer pictures than come in.
+const MAX_BEHIND: Duration = Duration::from_millis(300);
+
 enum Msg {
-    Video(Vec<u8>, bool),
+    /// picture, key frame, when it came
+    Video(Vec<u8>, bool, Instant),
     /// the source is still there but its picture has not changed (screen sharing sends no
     /// frames for a still screen): keep the last picture instead of the standby picture
     Alive,
@@ -172,7 +178,7 @@ impl Output {
     }
 
     pub fn send_video(&self, unit: Vec<u8>, key: bool) {
-        if let Err(TrySendError::Full(_)) = self.tx.try_send(Msg::Video(unit, key)) {
+        if let Err(TrySendError::Full(_)) = self.tx.try_send(Msg::Video(unit, key, Instant::now())) {
             self.overflow.store(true, Ordering::Relaxed); // restart at the next key frame
         }
     }
@@ -234,6 +240,8 @@ struct Worker {
     in_session: bool,
     last_video: Instant,
     next_standby: Instant,
+    /// how often pictures were skipped because the device did not keep up
+    behind: u64,
 }
 
 impl Worker {
@@ -241,7 +249,7 @@ impl Worker {
         let now = Instant::now();
         Worker {
             s, hub, overflow, state, conn: None, need_key: true, failures: 0, retry_at: now, mode: Mode::Standby,
-            shown: false, in_session: false, last_video: now, next_standby: now,
+            shown: false, in_session: false, last_video: now, next_standby: now, behind: 0,
         }
     }
 
@@ -256,10 +264,19 @@ impl Worker {
     fn run(mut self, rx: Receiver<Msg>) {
         loop {
             match rx.recv_timeout(Duration::from_millis(250)) {
-                Ok(Msg::Video(unit, key)) => {
+                Ok(Msg::Video(unit, key, came)) => {
                     self.in_session = true;
                     self.last_video = Instant::now();
-                    self.send(unit, key, Mode::Live);
+                    if came.elapsed() <= MAX_BEHIND {
+                        self.send(unit, key, Mode::Live);
+                    } else if !self.need_key && self.conn.is_some() {
+                        self.behind += 1;
+                        if self.behind.is_power_of_two() {
+                            self.log(format!("device does not keep up ({} times so far): skipping to the next key frame", self.behind));
+                        }
+                        self.need_key = true;
+                        self.hub.request_idr();
+                    }
                 }
                 Ok(Msg::Alive) => {
                     if self.in_session {
@@ -471,6 +488,9 @@ impl Worker {
         let stream = TcpStream::connect_timeout(&address, Duration::from_secs(4))?;
         stream.set_nodelay(true)?;
         stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        // a small send buffer: a device that falls behind shows up in MAX_BEHIND at once instead of
+        // after megabytes (seconds of video) in the kernel
+        socket2::SockRef::from(&stream).set_send_buffer_size(64 * 1024)?;
         let mut first = hello(&self.s.name);
         first.extend(request_stream());
         (&stream).write_all(&first)?;

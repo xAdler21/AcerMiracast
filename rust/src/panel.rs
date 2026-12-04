@@ -517,7 +517,7 @@ impl Monitor {
         json!({"projector": projector, "beacon": beacon, "admin": *self.admin.lock().unwrap(), "guests": guests,
                "audio": self.hub.audio.status(), "outputs": self.outputs.status(), "waiting": self.outputs.waiting(),
                "receiver": {"sessions": sessions, "name": self.config.room_name, "wifi_direct": self.config.wifi_direct},
-               "time": now})
+               "time": now, "page": page_build()})
     }
 }
 
@@ -537,13 +537,22 @@ pub fn start(bind: &str, port: u16, monitor: Arc<Monitor>, hub: Arc<Hub>, share:
 
 /// The page as the open panel ("open"), the admin panel ("admin") or the wall-tablet panel
 /// ("wall": the open panel without the link to /admin and without screen sharing, plus the box status).
+/// Changes with the page: an open page (the wall tablet) reloads itself when the status says otherwise.
+fn page_build() -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    PAGE.hash(&mut h);
+    format!("{:x}", h.finish())
+}
+
 fn page(kind: &str) -> String {
     const OPEN: &str = "<body data-page=\"open\">";
-    match kind {
-        "admin" => PAGE.replacen(OPEN, "<body data-page=\"admin\">", 1),
-        "wall" => PAGE.replacen(OPEN, "<body data-page=\"open\" class=\"wall\">", 1),
-        _ => PAGE.to_string(),
-    }
+    let body = match kind {
+        "admin" => "<body data-page=\"admin\"",
+        "wall" => "<body data-page=\"open\" class=\"wall\"",
+        _ => "<body data-page=\"open\"",
+    };
+    PAGE.replacen(OPEN, &format!("{body} data-build=\"{}\">", page_build()), 1)
 }
 
 fn respond(stream: &mut TcpStream, code: u16, content_type: &str, body: &[u8]) -> io::Result<()> {
@@ -701,12 +710,13 @@ mod tests {
     #[test]
     fn admin_page_only_changes_the_body_tag() {
         let admin = super::page("admin");
-        assert!(admin.contains("<body data-page=\"admin\">"));
+        let build = format!(" data-build=\"{}\">", super::page_build());
+        assert!(admin.contains(&format!("<body data-page=\"admin\"{build}")));
         // the CSS rule that hides admin sections on the open page must stay as it is
         assert!(admin.contains("body[data-page=\"open\"] .admin-only"));
-        assert!(super::page("open").contains("<body data-page=\"open\">"));
+        assert!(super::page("open").contains(&format!("<body data-page=\"open\"{build}")));
         let wall = super::page("wall");
-        assert!(wall.contains("<body data-page=\"open\" class=\"wall\">"));
+        assert!(wall.contains(&format!("<body data-page=\"open\" class=\"wall\"{build}")));
         assert!(wall.contains("body.wall .top, body.wall #share-sec"));
     }
 }
