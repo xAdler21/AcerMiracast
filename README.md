@@ -168,12 +168,14 @@ Where a source goes (`rust/src/outputs.rs`):
 4. A sender that connects again with the same name from the same address (a restarted share)
    replaces its old connection and keeps its places.
 
-One source in full screen goes through unchanged. Anything else is put together in the VM
-(`rust/src/compose.rs`: one ffmpeg decodes and scales each source into its tile, keeping its
-shape; a timer composes the newest tiles at 30 fps; one ffmpeg encodes H.264 CBP; a tile that
-sends nothing new keeps its last picture). Moving sources only moves their tiles: the encoder
-keeps running, and a source whose tile keeps its size keeps its picture. A new tile is black
-until its source sends a key frame (the receiver asks every source for one). With nothing on it a
+A source alone on a target in full screen goes through unchanged. As soon as more than one
+source is on a target (a background source counts), the VM puts the picture together
+(`rust/src/compose.rs`: one ffmpeg per source decodes it and scales it to the full picture,
+keeping its shape, also while it is not on screen; a timer puts the newest picture of each shown
+source into its tile at 30 fps, shrunk for halves and quarters; one ffmpeg encodes H.264 CBP; a
+source that sends nothing new keeps its last picture). Moving sources, full screen included, only
+changes where their pictures go: nothing waits for a key frame. A source new on the target is
+black until it sends one (the receiver asks every source for one). With nothing on it a
 target shows its standby picture, or nothing at all if it has none (a client then closes its
 window).
 

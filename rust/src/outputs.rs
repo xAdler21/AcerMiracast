@@ -162,6 +162,8 @@ struct Target {
     seen: HashSet<u64>,
     /// what it shows now
     show: Vec<(u64, Place)>,
+    /// the sources decoded for the split screen (every source on it, also those not on screen)
+    fed: Vec<u64>,
     mix: Option<Compositor>,
 }
 
@@ -244,7 +246,7 @@ impl Outputs {
             .into_iter()
             .map(|(name, out, standby)| Target {
                 id: "projector".into(), name, default: chosen.get("projector").copied().unwrap_or(true), standby,
-                client: None, device: None, out, places: Vec::new(), seen: HashSet::new(), show: Vec::new(), mix: None,
+                client: None, device: None, out, places: Vec::new(), seen: HashSet::new(), show: Vec::new(), fed: Vec::new(), mix: None,
             })
             .collect();
         let state = State { targets, clients: switches("clients"), waiting: HashMap::new(), chosen };
@@ -278,7 +280,7 @@ impl Outputs {
         Target {
             id: id.into(), name: name.into(), default, standby, client: None, device: Some(host.into()),
             out: self.output(host, format!("device {id}"), standby),
-            places: Vec::new(), seen: HashSet::new(), show: Vec::new(), mix: None,
+            places: Vec::new(), seen: HashSet::new(), show: Vec::new(), fed: Vec::new(), mix: None,
         }
     }
 
@@ -288,7 +290,7 @@ impl Outputs {
         Target {
             id: c.id.clone(), name: c.name.clone(), default, standby: c.standby, device: None,
             out: self.output(&ip.to_string(), format!("client {}", c.id), c.standby),
-            client: Some((ip, c, Instant::now())), places: Vec::new(), seen: HashSet::new(), show: Vec::new(), mix: None,
+            client: Some((ip, c, Instant::now())), places: Vec::new(), seen: HashSet::new(), show: Vec::new(), fed: Vec::new(), mix: None,
         }
     }
 
@@ -305,10 +307,11 @@ impl Outputs {
     }
 
     pub fn send_video(&self, id: u64, unit: Vec<u8>, key: bool) {
-        for t in self.state.lock().unwrap().targets.iter().filter(|t| t.show.iter().any(|(i, _)| *i == id)) {
+        for t in self.state.lock().unwrap().targets.iter() {
             match &t.mix {
-                Some(mix) => mix.feed(id, &unit),
-                None => t.out.send_video(unit.clone(), key),
+                Some(mix) if t.fed.contains(&id) => mix.feed(id, &unit),
+                None if t.show.first().is_some_and(|(i, _)| *i == id) => t.out.send_video(unit.clone(), key),
+                _ => {}
             }
         }
     }
@@ -348,25 +351,32 @@ impl Outputs {
             if show.is_empty() {
                 show.extend(t.places.iter().rev().find(|(_, p)| *p == Place::Background).map(|(id, _)| (*id, Place::Full)));
             }
-            if show == t.show {
+            // one source alone in full screen goes through unchanged. With more than one source on the
+            // target the VM composes, also full screen: every source keeps its decoder however it is
+            // moved, and the picture goes on without waiting for a key frame from anybody.
+            let ids: Vec<u64> = t.places.iter().map(|(id, _)| *id).collect();
+            let compose = !show.is_empty() && (ids.len() > 1 || show[0].1 != Place::Full);
+            let mut fed = if compose { ids } else { Vec::new() };
+            if show == t.show && fed == t.fed && compose == t.mix.is_some() {
                 continue;
             }
-            // a running split screen only moves its tiles: its picture goes on without a new key frame
             let mut continued = false;
-            if show.len() > 1 || show.first().is_some_and(|(_, p)| *p != Place::Full) {
+            if compose {
                 let tiles: Vec<(u64, (usize, usize, usize, usize))> = show.iter().map(|(id, p)| (*id, p.rect(w, h))).collect();
                 let result = match t.mix.as_mut() {
-                    Some(mix) => mix.set_layout(&tiles).map(|()| continued = true),
-                    None => Compositor::start(&tiles, t.out.clone(), w as u32, h as u32, self.fps).map(|mix| t.mix = Some(mix)),
+                    Some(mix) => mix.set_layout(&fed, &tiles).map(|()| continued = true),
+                    None => Compositor::start(&fed, &tiles, t.out.clone(), w as u32, h as u32, self.fps).map(|mix| t.mix = Some(mix)),
                 };
                 if let Err(e) = result {
                     log(format!("{}: no split screen ({e}), showing only the first source", t.name));
                     (t.mix, continued) = (None, false);
                     show = vec![(show[0].0, Place::Full)];
+                    fed.clear();
                 }
             } else {
                 t.mix = None;
             }
+            t.fed = fed;
             let names: Vec<String> = show.iter()
                 .filter_map(|(id, p)| sessions.iter().find(|s| s.id == *id).map(|s| format!("{} ({})", s.source, p.name())))
                 .collect();
