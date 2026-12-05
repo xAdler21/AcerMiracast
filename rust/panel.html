@@ -86,16 +86,23 @@
   table.matrix { border-collapse: collapse; width: 100%; }
   .matrix th, .matrix td { border-bottom: 1px solid var(--border); padding: 8px 10px; text-align: center;
        vertical-align: middle; }
-  .matrix th:first-child, .matrix td:first-child { text-align: left; min-width: 9em; }
-  .matrix th { font-weight: 600; white-space: nowrap; }
-  .matrix small { display: block; color: var(--muted); font-weight: 400; font-size: .82rem; }
+  .matrix th:first-child, .matrix td:first-child { text-align: left; min-width: 7em; overflow-wrap: anywhere; }
+  .matrix th { font-weight: 600; }
+  .matrix small { display: block; color: var(--muted); font-weight: 400; font-size: .82rem; max-width: 12em; margin: 0 auto; }
+  .matrix td:first-child small { margin: 0; }
   .matrix .dot { display: inline-block; margin-right: 6px; }
   .matrix button { min-width: 64px; padding: 8px 12px; }
-  .matrix select { font: inherit; color: var(--muted); background: var(--raised); border: 1px solid var(--border);
-       padding: 8px; min-width: 8.5em; min-height: 44px; cursor: pointer; }
-  .matrix select:hover { border-color: var(--accent); }
-  .matrix select.on { color: var(--accent); border-color: var(--accent); font-weight: 600; }
-  select option { background: var(--surface); color: var(--text); font-weight: 400; }
+  .matrix button.place { min-width: 0; width: 100%; min-height: 44px; padding: 8px 6px; color: var(--muted);
+       font-weight: 400; white-space: nowrap; }
+  .matrix button.place.on { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+  @media (max-width: 900px) { .matrix th, .matrix td { padding: 8px 4px; } }
+  /* the place menu is drawn by the page, not the browser: the wall tablet's kiosk turns the page,
+     but a native <select> list opens unturned and unstyled */
+  .menu { position: fixed; z-index: 10; display: grid; min-width: 10em; max-height: calc(100vh - 8px); overflow-y: auto;
+       background: var(--surface); border: 1px solid var(--accent); box-shadow: 0 8px 24px #000c; }
+  .menu button { min-width: 0; padding: 12px 16px; border: 0; border-bottom: 1px solid var(--border);
+       background: transparent; font-weight: 400; text-align: left; }
+  .menu button[aria-checked="true"] { color: var(--accent); font-weight: 600; }
   .previews { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); margin-top: 12px; }
   .previews figure { margin: 0; }
   .previews img { max-width: 640px; }
@@ -903,18 +910,61 @@ function kindText(o) {
 }
 const PLACES = [["", "–"], ["full", "Vollbild"], ["left", "Links"], ["right", "Rechts"], ["q1", "Oben links"],
                 ["q2", "Oben rechts"], ["q3", "Unten links"], ["q4", "Unten rechts"], ["background", "Hintergrund"]];
-function placeSelect(s, o) {
-  const now = ((o.places || []).find(p => p.id === s.id) || {}).place || "";
-  const sel = el("select", { className: now ? "on" : "", ariaLabel: s.source + " auf " + o.name },
-    PLACES.map(([value, label]) => el("option", { value, textContent: label })));
-  sel.value = now;
-  sel.onchange = () => {
-    sel.blur();
-    api("session_place", s.id, { target: o.id, place: sel.value }, null, $("r-msg"));
-  };
-  if (now === "background" && !o.showing.some(x => x.id === s.id)) sel.title = "Zu sehen, sobald sonst niemand dort ist";
-  return sel;
+let openMenu = null;
+function closeMenu(refocus) {
+  if (!openMenu) return;
+  const { menu, btn } = openMenu;
+  openMenu = null;
+  menu.remove();
+  btn.ariaExpanded = "false";
+  if (refocus) btn.focus({ preventScroll: true });
 }
+function placeMenu(s, o) {
+  const now = ((o.places || []).find(p => p.id === s.id) || {}).place || "";
+  const label = (PLACES.find(p => p[0] === now) || PLACES[0])[1];
+  const btn = el("button", { className: "place" + (now ? " on" : ""), textContent: label + " ▾",
+    ariaLabel: s.source + " auf " + o.name + ": " + label, ariaHasPopup: "menu", ariaExpanded: "false" });
+  if (now === "background" && !o.showing.some(x => x.id === s.id)) btn.title = "Zu sehen, sobald sonst niemand dort ist";
+  btn.onclick = () => {
+    const wasOpen = openMenu && openMenu.btn === btn;
+    closeMenu(false);
+    if (wasOpen) return;
+    const menu = el("div", { className: "menu", role: "menu", ariaLabel: s.source + " auf " + o.name },
+      PLACES.map(([value, text]) => {
+        const item = el("button", { textContent: text, role: "menuitemradio", ariaChecked: String(value === now) });
+        item.onclick = () => {
+          closeMenu(true);
+          if (value !== now) api("session_place", s.id, { target: o.id, place: value }, null, $("r-msg"));
+        };
+        return item;
+      }));
+    document.body.append(menu);
+    // below the button, or above it when there is more room there; always inside the window
+    const r = btn.getBoundingClientRect(), m = menu.getBoundingClientRect();
+    const below = innerHeight - r.bottom - 4;
+    const top = m.height <= below || below >= r.top ? r.bottom + 2 : r.top - m.height - 2;
+    menu.style.top = Math.max(4, Math.min(top, innerHeight - m.height - 4)) + "px";
+    menu.style.left = Math.max(4, Math.min(r.left, innerWidth - m.width - 4)) + "px";
+    btn.ariaExpanded = "true";
+    openMenu = { menu, btn };
+    (menu.querySelector('[aria-checked="true"]') || menu.firstChild).focus({ preventScroll: true });
+  };
+  return btn;
+}
+document.addEventListener("pointerdown", e => {
+  if (openMenu && !openMenu.menu.contains(e.target) && !openMenu.btn.contains(e.target)) closeMenu(false);
+});
+document.addEventListener("keydown", e => {
+  if (!openMenu) return;
+  const items = [...openMenu.menu.children], i = items.indexOf(document.activeElement);
+  if (e.key === "Escape" || e.key === "Tab") closeMenu(e.key === "Escape");
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+  }
+});
+document.addEventListener("scroll", e => { if (openMenu && e.target !== openMenu.menu) closeMenu(false); }, true);
+addEventListener("resize", () => closeMenu(false));
 // a still picture a second instead of a live stream: each live stream holds one of the browser's
 // few connections to the server, and with several of them the page stopped getting updates
 function preview(s) {
@@ -942,8 +992,7 @@ function showStreams(r, outputs) {
   $("r-none").hidden = outputs.length > 0 || WALL;
   const key = JSON.stringify([r.name, list.map(s => [s.id, s.source, s.ip, s.background, s.playing, since(s)]),
     outputs.map(o => [o.id, o.name, o.kind, o.address, o.standby, o.state, o.showing, o.places])]);
-  const busy = document.activeElement && document.activeElement.tagName === "SELECT" && $("r-matrix").contains(document.activeElement);
-  if (key !== shownMatrix && !busy) {
+  if (key !== shownMatrix && !openMenu) {
     shownMatrix = key;
     const headRow = el("tr", {}, [el("th", { textContent: "Quelle ↓  Ziel →" }), ...outputs.map(o => {
       const [text, cls] = outputState(o);
@@ -954,7 +1003,7 @@ function showStreams(r, outputs) {
       el("td", {}, [el("strong", { textContent: s.source }),
         el("small", { textContent: [s.background ? "Hintergrund" : "", s.playing ? "" : "verbindet …", s.ip, since(s)]
                                      .filter(Boolean).join(" · ") })]),
-      ...outputs.map(o => el("td", {}, [placeSelect(s, o)])),
+      ...outputs.map(o => el("td", {}, [placeMenu(s, o)])),
       el("td", {}, [dangerButton("Beenden",
         () => api("session_stop", s.id, null, "Die Übertragung von „" + s.source + "“ beenden?", $("r-msg")))])]));
     const empty = list.length ? [] : [el("tr", {}, [el("td", { colSpan: outputs.length + 2, className: "note",
