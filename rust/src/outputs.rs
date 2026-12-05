@@ -37,6 +37,9 @@ use crate::hub::{Hub, SessionInfo, log};
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(35);
 /// clients and devices together; as many clients again may wait for approval
 const MAX_CLIENTS: usize = 16;
+/// split screen for an acermiracast-client: the rack PC's ffplay fell behind at 30 per second
+/// (40 skips a minute) and keeps up with 15
+const CLIENT_FPS: u32 = 15;
 
 /// Where a source is on a target.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -365,7 +368,10 @@ impl Outputs {
                 let tiles: Vec<(u64, (usize, usize, usize, usize))> = show.iter().map(|(id, p)| (*id, p.rect(w, h))).collect();
                 let result = match t.mix.as_mut() {
                     Some(mix) => mix.set_layout(&fed, &tiles).map(|()| continued = true),
-                    None => Compositor::start(&fed, &tiles, t.out.clone(), w as u32, h as u32, self.fps).map(|mix| t.mix = Some(mix)),
+                    None => {
+                        let fps = if t.client.is_some() { self.fps.min(CLIENT_FPS) } else { self.fps };
+                        Compositor::start(&fed, &tiles, t.out.clone(), w as u32, h as u32, fps).map(|mix| t.mix = Some(mix))
+                    }
                 };
                 if let Err(e) = result {
                     log(format!("{}: no split screen ({e}), showing only the first source", t.name));
@@ -745,6 +751,36 @@ mod tests {
         o.refresh();
         assert!(places(&o).is_empty());
         assert!(o.status()[0]["showing"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_win_k_session_comes_after_panel_moves() {
+        let hub = Hub::new("none");
+        let o = Outputs::new(hub.clone(), template(), 30, None, None);
+        for (id, ip, default) in [("tv", "127.0.0.2", false), ("beamer", "127.0.0.3", true)] {
+            let c = CheckIn { id: id.into(), name: id.into(), standby: false, default };
+            o.client_seen(ip.parse().unwrap(), c.clone()).unwrap();
+            o.allow_client(id, true).unwrap();
+            o.client_seen(ip.parse().unwrap(), c).unwrap();
+        }
+        let on = |o: &Outputs, target: &str| -> Vec<(u64, String)> {
+            o.status().as_array().unwrap().iter().find(|t| t["id"] == target).unwrap()["places"].as_array().unwrap().iter()
+                .map(|p| (p["id"].as_u64().unwrap(), p["place"].as_str().unwrap().to_string())).collect()
+        };
+        let rack = session(&hub, "Rack-PC", Some(&["tv"]), false);
+        let yoga = session(&hub, "YOGA", None, false);
+        o.refresh();
+        assert_eq!(on(&o, "beamer"), [(yoga, "full".to_string())]);
+        o.set_place(yoga, "tv", Some(Place::Left)).unwrap();
+        o.set_place(rack, "beamer", Some(Place::Right)).unwrap();
+        o.set_place(yoga, "tv", None).unwrap();
+        o.set_place(rack, "beamer", None).unwrap();
+        hub.end_session(yoga);
+        o.refresh();
+        assert!(on(&o, "beamer").is_empty());
+        let again = session(&hub, "YOGA", None, false);
+        o.refresh();
+        assert_eq!(on(&o, "beamer"), [(again, "full".to_string())]);
     }
 
     #[test]

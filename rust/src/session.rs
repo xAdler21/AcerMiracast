@@ -209,7 +209,6 @@ impl Session {
         let mut url = format!("rtsp://{}/wfd1.0/streamid=0", self.source_ip);
         let mut session_id: Option<String> = None;
         let mut last_seen = Instant::now();
-        let mut output = output;
         // We are the RTSP client of the session: it times out (Session: ...;timeout=60) unless
         // we send a request now and then. Windows tears it down after ~70 s otherwise.
         let mut keepalive_every = Duration::from_secs(20);
@@ -324,14 +323,14 @@ impl Session {
                                 if output.is_none() { "panel only" } else if direct { "forwarded unchanged" } else { "re-encoded by ffmpeg" }
                             ));
                             hub.update_session(self.id, |s| s.video = if direct { "direkt".into() } else { "umgerechnet".into() });
-                            *slot = Some(Pipeline::new(self.id, hub.clone(), output.take(), direct, &o.video, o.preview));
+                            *slot = Some(Pipeline::new(self.id, hub.clone(), output.clone(), direct, &o.video, o.preview));
                         }
                     }
                     match params.get("wfd_trigger_method").map(String::as_str) {
                         Some("SETUP") => {
                             let mut slot = pipeline.lock().unwrap();
                             if slot.is_none() {
-                                *slot = Some(Pipeline::new(self.id, hub.clone(), output.take(), false, &o.video, o.preview));
+                                *slot = Some(Pipeline::new(self.id, hub.clone(), output.clone(), false, &o.video, o.preview));
                             }
                             drop(slot);
                             c.request("SETUP", &url, &[("Transport", format!("RTP/AVP/UDP;unicast;client_port={}", self.rtp_port))], "")?;

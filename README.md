@@ -172,7 +172,8 @@ A source alone on a target in full screen goes through unchanged. As soon as mor
 source is on a target (a background source counts), the VM puts the picture together
 (`rust/src/compose.rs`: one ffmpeg per source decodes it and scales it to the full picture,
 keeping its shape, also while it is not on screen; a timer puts the newest picture of each shown
-source into its tile at 30 fps, shrunk for halves and quarters; one ffmpeg encodes H.264 CBP; a
+source into its tile at `video_fps` (at most 15 fps for an acermiracast-client, which fell behind
+at 30 on the rack PC), shrunk for halves and quarters; one ffmpeg encodes H.264 CBP; a
 source that sends nothing new keeps its last picture). Moving sources, full screen included, only
 changes where their pictures go: nothing waits for a key frame. A source new on the target is
 black until it sends one (the receiver asks every source for one). With nothing on it a
