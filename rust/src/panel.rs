@@ -121,19 +121,6 @@ pub struct Monitor {
     admin: Mutex<Value>,
     poke: (Mutex<bool>, Condvar),
     admin_poke: (Mutex<bool>, Condvar),
-    /// the hours the wall tablet stays dark, {"from": "21:00", "to": "06:00"}, or null
-    wall_night: Mutex<Value>,
-}
-
-/// Where the wall tablet's dark hours are kept: systemd's StateDirectory=, like outputs.json.
-fn wall_file() -> Option<std::path::PathBuf> {
-    std::env::var_os("STATE_DIRECTORY").map(|d| std::path::PathBuf::from(d).join("wall.json"))
-}
-
-/// "HH:MM", 00:00 to 23:59.
-fn valid_time(t: &str) -> bool {
-    t.len() == 5 && t.is_ascii() && &t[2..3] == ":"
-        && t[..2].parse::<u8>().is_ok_and(|h| h < 24) && t[3..].parse::<u8>().is_ok_and(|m| m < 60)
 }
 
 impl Monitor {
@@ -154,8 +141,6 @@ impl Monitor {
             config,
             hub,
             poke: (Mutex::new(false), Condvar::new()),
-            wall_night: Mutex::new(wall_file().and_then(|p| std::fs::read_to_string(p).ok())
-                .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)),
         });
         let worker = m.clone();
         thread::spawn(move || worker.run());
@@ -196,22 +181,6 @@ impl Monitor {
                 name => Some(Place::parse(name).ok_or("Unbekannter Platz")?),
             };
             return self.outputs.set_place(value.parse().unwrap_or(0), target, place).map(|_| Value::Null);
-        }
-        if action == "wall_night" {
-            let (from, to) = (fields["from"].as_str().unwrap_or(""), fields["to"].as_str().unwrap_or(""));
-            let night = if from.is_empty() && to.is_empty() {
-                Value::Null
-            } else if valid_time(from) && valid_time(to) && from != to {
-                json!({"from": from, "to": to})
-            } else {
-                return Err("Uhrzeiten als HH:MM angeben, Beginn und Ende verschieden".into());
-            };
-            if let Some(path) = wall_file() {
-                std::fs::write(&path, night.to_string()).map_err(|e| format!("Nicht gespeichert: {e}"))?;
-            }
-            log(format!("panel: wall tablet dark {}", if night.is_null() { "never".into() } else { format!("{from} to {to}") }));
-            *self.wall_night.lock().unwrap() = night;
-            return Ok(Value::Null);
         }
         if action == "output_default" {
             return self.outputs.set_default(value, fields["on"] == true).map(|_| Value::Null);
@@ -548,7 +517,7 @@ impl Monitor {
         json!({"projector": projector, "beacon": beacon, "admin": *self.admin.lock().unwrap(), "guests": guests,
                "audio": self.hub.audio.status(), "outputs": self.outputs.status(), "waiting": self.outputs.waiting(),
                "receiver": {"sessions": sessions, "name": self.config.room_name, "wifi_direct": self.config.wifi_direct},
-               "time": now, "page": page_build(), "wall": {"night": *self.wall_night.lock().unwrap()}})
+               "time": now, "page": page_build()})
     }
 }
 
@@ -738,16 +707,6 @@ fn handle(mut stream: TcpStream, monitor: &Monitor, hub: &Arc<Hub>, share: &Shar
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn wall_times_are_hours_and_minutes() {
-        for ok in ["00:00", "06:00", "21:30", "23:59"] {
-            assert!(super::valid_time(ok), "{ok}");
-        }
-        for bad in ["", "24:00", "21:60", "9:00", "21-00", "ab:cd", "21:00:00", "ä1:00"] {
-            assert!(!super::valid_time(bad), "{bad}");
-        }
-    }
-
     #[test]
     fn admin_page_only_changes_the_body_tag() {
         let admin = super::page("admin");
