@@ -17,7 +17,10 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
-use std::process::{Child, Command, Stdio, exit};
+use std::process::{Child, ChildStdin, Command, Stdio, exit};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -34,6 +37,9 @@ const PICTURE_PORT: u16 = 2425;
 /// fixed key of control.rs) and in plain. The encryption only hides the JSON, both keys are known.
 const KEY_FIELD: &str = "LWH9MTzXhGlecLgnP3X2EaQZI40UEDM4eM8uP9XiGCs=";
 const SESSION_KEY: &[u8; 16] = b"22E67o()TeiM\"N\\7";
+/// Answer to the server's stream request: allowed, whole screen (as the projector answers);
+/// little-endian words 1, 24, 6, 1, 1, 1, 1, 1.
+const STREAM_ALLOWED: [u8; 32] = [1, 0, 0, 0, 24, 0, 0, 0, 6, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
 
 struct Args {
     server: String,
@@ -213,6 +219,10 @@ fn udp(sock: UdpSocket, name: String) {
 
 fn player(fullscreen: bool) -> std::io::Result<Child> {
     let mut cmd = Command::new("ffplay");
+    // ffplay waits for the screen's vsync before each picture; on Wayland (cage on the rack PC) a
+    // late frame callback held it for seconds, and the stream piled up in front of it. The
+    // compositor shows the newest picture anyway, so nothing tears without the wait.
+    cmd.env("SDL_RENDER_VSYNC", "0");
     // -framerate above the real rate: every frame is shown as soon as it is decoded
     // no "-fflags nobuffer": it throws away what was read for probing, the first key frame, and the
     // window stays black until the next one
@@ -225,12 +235,36 @@ fn player(fullscreen: bool) -> std::io::Result<Child> {
     cmd.args(["-i", "pipe:0"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn()
 }
 
+/// Pictures that may wait for ffplay (about 0.2 s at 30 per second); more and the client skips
+/// ahead to a key frame instead of letting the delay grow.
+const WAITING: usize = 6;
+
+/// true when the access unit holds an IDR picture, where ffplay can pick up again.
+fn is_key(unit: &[u8]) -> bool {
+    unit.windows(4).any(|w| w[..3] == [0, 0, 1] && w[3] & 0x1F == 5)
+}
+
+/// Hands the pictures to ffplay, in a thread of its own so that the network is always read.
+fn feed(mut stdin: ChildStdin, pictures: Receiver<Vec<u8>>, ending: Arc<AtomicBool>) {
+    for picture in pictures {
+        if stdin.write_all(&picture).is_err() {
+            if ending.load(Ordering::Relaxed) {
+                return;
+            }
+            println!("Bildfenster geschlossen, Client beendet");
+            exit(0);
+        }
+    }
+}
+
 fn picture(mut s: TcpStream, fullscreen: bool) {
     let peer = s.peer_addr().map(|p| p.ip().to_string()).unwrap_or_default();
-    let mut shown: Option<Child> = None;
+    let mut shown: Option<(Child, SyncSender<Vec<u8>>)> = None;
+    let ending = Arc::new(AtomicBool::new(false));
     let mut frames = 0u64;
     let mut missing = false;
-    let mut slow = 0u64;
+    let mut skipping = false;
+    let mut skipped = 0u64;
     let mut head = [0u8; 8];
     while s.read_exact(&mut head).is_ok() {
         let n = u32::from_le_bytes(head[4..8].try_into().unwrap()) as usize;
@@ -245,9 +279,7 @@ fn picture(mut s: TcpStream, fullscreen: bool) {
         match word(0) {
             9 => println!("{peer}: Server '{}' verbunden", String::from_utf8_lossy(&body[24..])),
             6 => {
-                // stream request: allowed, whole screen (as the projector answers)
-                let answer: Vec<u8> = [1u32, 24, 6, 1, 1, 1, 1, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
-                if s.write_all(&answer).is_err() {
+                if s.write_all(&STREAM_ALLOWED).is_err() {
                     break;
                 }
             }
@@ -255,7 +287,12 @@ fn picture(mut s: TcpStream, fullscreen: bool) {
                 frames += 1;
                 if shown.is_none() && !missing {
                     match player(fullscreen) {
-                        Ok(child) => shown = Some(child),
+                        Ok(mut child) => {
+                            let (tx, rx) = sync_channel(WAITING);
+                            let (stdin, ending) = (child.stdin.take().unwrap(), ending.clone());
+                            thread::spawn(move || feed(stdin, rx, ending));
+                            shown = Some((child, tx));
+                        }
                         Err(e) => {
                             missing = true;
                             eprintln!("ffplay lässt sich nicht starten ({e}): ffmpeg installieren (Windows: winget install Gyan.FFmpeg) \
@@ -263,25 +300,34 @@ fn picture(mut s: TcpStream, fullscreen: bool) {
                         }
                     }
                 }
-                if let Some(stdin) = shown.as_mut().and_then(|c| c.stdin.as_mut()) {
-                    let t = std::time::Instant::now();
-                    if stdin.write_all(&delimited(&body[24..])).is_err() {
-                        println!("Bildfenster geschlossen, Client beendet");
-                        exit(0);
-                    }
-                    // ffplay takes pictures more slowly than they come: the server then skips ahead
-                    if t.elapsed() > Duration::from_millis(100) {
-                        slow += 1;
-                        if slow.is_power_of_two() {
-                            println!("ffplay kommt nicht hinterher ({slow}× über 100 ms gewartet): Rechner ausgelastet?");
+                let Some((_, tx)) = &shown else { continue };
+                let unit = &body[24..];
+                if skipping && !is_key(unit) {
+                    continue;
+                }
+                match tx.try_send(delimited(unit)) {
+                    Ok(()) => skipping = false,
+                    Err(TrySendError::Full(_)) => {
+                        // ffplay is behind: drop up to the next key frame and ask the server for one
+                        // now (the same answer again makes it request a key frame from the sources)
+                        skipping = true;
+                        skipped += 1;
+                        if skipped.is_power_of_two() {
+                            println!("ffplay kommt nicht hinterher ({skipped}× zum nächsten Schlüsselbild gesprungen)");
+                        }
+                        if s.write_all(&STREAM_ALLOWED).is_err() {
+                            break;
                         }
                     }
+                    Err(TrySendError::Disconnected(_)) => break,
                 }
             }
             _ => {} // 4 heartbeat, 8 volume
         }
     }
-    if let Some(mut child) = shown {
+    ending.store(true, Ordering::Relaxed);
+    if let Some((mut child, tx)) = shown {
+        drop(tx);
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -338,6 +384,12 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_frames_are_found() {
+        assert!(is_key(&[0, 0, 0, 1, 9, 0xF0, 0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x65, 0x88]));
+        assert!(!is_key(&[0, 0, 0, 1, 9, 0xF0, 0, 0, 1, 0x41, 0x9A, 0x65]));
+    }
 
     #[test]
     fn answers_like_the_projector() {

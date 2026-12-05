@@ -181,8 +181,10 @@ window).
 
 A target never falls behind: a picture that waited more than 1 s for it (a client PC too busy to
 show all pictures, a slow network) is dropped, and the target goes on at the next key frame, which
-the receiver asks the sources for. The log then says `device does not keep up`; the client says
-`ffplay kommt nicht hinterher` when its player takes pictures slowly.
+the receiver asks the sources for. The log then says `device does not keep up`. A client PC keeps
+at most about 0.2 s of pictures waiting for its player (ffplay, run without waiting for vsync):
+with more it skips to the next key frame itself, asks the receiver for one at once and says
+`ffplay kommt nicht hinterher`, so the receiver's connection to it never stalls.
 
 An open panel page reloads itself when the receiver has been updated with a new page (not while
 that browser shares its screen).
