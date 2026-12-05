@@ -135,6 +135,8 @@
   body.wall .top, body.wall #share-sec { display: none !important; }
   body.wall #b-sec { display: block !important; }
   /* a touch screen on the wall: a long press or a swipe must not select text */
+  .sleep { position: fixed; inset: 0; z-index: 20; background: #000; cursor: none; }
+  .sleep[hidden] { display: none; }
   body.wall { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 </style>
 </head>
@@ -203,6 +205,18 @@
       <div class="buttons"><button type="submit">Hinzufügen</button></div>
     </form>
     <p class="warn" id="o-msg" role="status"></p>
+  </section>
+  <section class="wide admin-only" id="w-sec">
+    <h2>Wandtablet</h2>
+    <p class="note">Die Seite /wall bleibt tagsüber an. In den Stunden hier ist sie schwarz; ein Tippen weckt sie
+      für zwei Minuten, ohne dabei etwas zu drücken.</p>
+    <form class="form" id="w-night">
+      <label class="check"><input type="checkbox" name="on"> Nachts dunkel</label>
+      <label>Von <input type="time" name="from" value="21:00" required></label>
+      <label>Bis <input type="time" name="to" value="06:00" required></label>
+      <div class="buttons"><button type="submit">Speichern</button></div>
+    </form>
+    <p class="warn" id="w-msg" role="status"></p>
   </section>
   <section class="wide admin-only" id="s-sec">
     <h2>Einstellungen am Beamer</h2>
@@ -994,7 +1008,9 @@ addEventListener("resize", () => closeMenu(false));
 function preview(s) {
   const img = el("img", { alt: "Bild von " + s.source });
   const load = () => { img.src = "/frame.jpg?id=" + s.id + "&t=" + Date.now(); };
-  img.onload = img.onerror = () => setTimeout(() => { if (img.isConnected) load(); }, 1000);
+  const asleep = () => document.querySelector(".sleep:not([hidden])"); // the wall tablet's dark screen
+  const next = () => setTimeout(() => { if (img.isConnected) asleep() ? next() : load(); }, 1000);
+  img.onload = img.onerror = next;
   load();
   return img;
 }
@@ -1087,6 +1103,45 @@ $("o-add").onsubmit = async e => {
     default: field("default").checked, standby: field("standby").checked }, null, $("o-msg"));
   if (done) f.reset();
 };
+
+// ---- wall tablet: dark at night -----------------------------------------------------------------
+// the hours come from the Verwaltung ("Wandtablet"); a tap in them wakes the page for two minutes
+// and presses nothing underneath
+let wallNight = null, wokenUntil = 0, nightShown = "";
+const veil = el("div", { className: "sleep", hidden: true });
+function isNight(night, d) {
+  if (!night) return false;
+  const minutes = t => +t.slice(0, 2) * 60 + +t.slice(3), now = d.getHours() * 60 + d.getMinutes();
+  const [from, to] = [minutes(night.from), minutes(night.to)];
+  return from < to ? now >= from && now < to : now >= from || now < to;
+}
+function wallSleep() {
+  const dark = isNight(wallNight, new Date()) && Date.now() > wokenUntil && !document.querySelector("dialog[open]");
+  if (dark && veil.hidden) closeMenu(false);
+  veil.hidden = !dark;
+}
+function showWall(wall) {
+  wallNight = (wall || {}).night || null;
+  const key = JSON.stringify(wallNight), f = $("w-night");
+  if (key !== nightShown && !f.contains(document.activeElement)) {
+    nightShown = key;
+    f.elements.on.checked = !!wallNight;
+    if (wallNight) { f.elements.from.value = wallNight.from; f.elements.to.value = wallNight.to; }
+  }
+  if (WALL) wallSleep();
+}
+$("w-night").onsubmit = async e => {
+  e.preventDefault();
+  const f = $("w-night");
+  const night = f.elements.on.checked ? { from: f.elements.from.value, to: f.elements.to.value } : {};
+  if (await api("wall_night", "", night, null, $("w-msg"))) $("w-msg").textContent = "Gespeichert.";
+};
+if (WALL) {
+  veil.onclick = () => { wokenUntil = Date.now() + 120000; wallSleep(); };
+  addEventListener("pointerdown", () => { if (veil.hidden) wokenUntil = Date.now() + 120000; }, true);
+  document.body.append(veil);
+  setInterval(wallSleep, 5000);
+}
 
 // ---- sound level ------------------------------------------------------------------------------
 let meterTimer = null;
@@ -1432,6 +1487,7 @@ async function refresh() {
     showAdmin(data);
     showStreams(data.receiver, data.outputs);
     showTargets(data.outputs, data.waiting);
+    showWall(data.wall);
     showBeacon(data.beacon);
     showP2P(data.beacon, data.receiver);
   } catch (e) {
