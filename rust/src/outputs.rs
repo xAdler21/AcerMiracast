@@ -561,6 +561,24 @@ impl Outputs {
         }
     }
 
+    /// A running source turns background or tile (share "mode"). Call after the hub's flag changed.
+    /// A tile takes a free place, on a full target it stays background; one the panel took off stays off.
+    pub fn set_background(&self, session: u64, background: bool) {
+        let mut st = self.state.lock().unwrap();
+        for t in st.targets.iter_mut() {
+            let Some(i) = t.places.iter().position(|(id, _)| *id == session) else { continue };
+            if background {
+                t.places[i].1 = Place::Background;
+                reflow(&mut t.places);
+            } else if t.places[i].1 == Place::Background {
+                t.places.remove(i);
+                let place = auto_place(&mut t.places).unwrap_or(Place::Background);
+                t.places.push((session, place));
+            }
+        }
+        self.plan(&mut st);
+    }
+
     /// Panel: does this output get presentations without targets (Win+K)?
     pub fn set_default(&self, id: &str, on: bool) -> Result<(), String> {
         let mut st = self.state.lock().unwrap();
@@ -713,6 +731,14 @@ mod tests {
         hub.end_session(fourth);
         o.refresh();
         assert_eq!(places(&o), are(&[(lyrics, "background"), (again, "right")]));
+
+        // a running source turns tile and back (share "mode"), without a new connection
+        hub.update_session(lyrics, |s| s.background = false);
+        o.set_background(lyrics, false);
+        assert_eq!(places(&o), are(&[(again, "right"), (lyrics, "left")]));
+        hub.update_session(lyrics, |s| s.background = true);
+        o.set_background(lyrics, true);
+        assert_eq!(places(&o), are(&[(again, "full"), (lyrics, "background")]));
         for id in [lyrics, laptop, second, fifth, again] {
             hub.end_session(id);
         }

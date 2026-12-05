@@ -8,6 +8,9 @@
 //!          first message. targets: output ids (outputs.rs), without them the default outputs.
 //!          background: shown only where nobody else presents. takeover: end the presentations
 //!          on outputs that are full (four side by side) instead of answering "busy".
+//!   text   {"type":"mode","background":true} later: turn background or tile on the same stream.
+//!          Answered with {"type":"mode","background":<now>}; a tile on a full output gets "busy"
+//!          first and stays background.
 //!   binary 0x01 flags(1: key frame) pts_us(u64 BE) | H.264 access unit (Annex B)
 //!   binary 0x02 channels(u8) pts_us(u64 BE) rate(u32 BE) | PCM s16 little endian, interleaved
 //! Messages to the browser (text):
@@ -170,6 +173,29 @@ fn run(id: u64, stream: &mut TcpStream, reader: &mut BufReader<TcpStream>, frame
                 let rate = u32::from_be_bytes(b[10..14].try_into().unwrap());
                 let samples: Vec<i16> = b[14..].chunks_exact(2).map(|x| i16::from_le_bytes([x[0], x[1]])).collect();
                 hub.audio.push("Bildschirm teilen", Some(pts), rate, channels, &samples);
+            }
+            Message::Text(t) => {
+                let m: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
+                if m["type"] == "mode" && m["background"].is_boolean() {
+                    let background = m["background"] == true;
+                    let me = hub.session(id).ok_or_else(|| io::Error::other("session gone"))?;
+                    let full = match (&output, background) {
+                        (Some(out), false) if me.background => out.full(&me.targets),
+                        _ => Vec::new(),
+                    };
+                    if !full.is_empty() {
+                        let by: Vec<String> = full.iter().filter_map(|i| hub.session(*i)).map(|s| s.source).collect();
+                        ws::text(stream, &json!({"type": "busy", "by": by.join(", ")}).to_string())?;
+                    } else if background != me.background {
+                        hub.update_session(id, |s| s.background = background);
+                        if let Some(out) = &output {
+                            out.set_background(id, background);
+                        }
+                        log(format!("share: '{}' is now {}", me.source, if background { "background" } else { "a tile" }));
+                    }
+                    let now = hub.session(id).is_some_and(|s| s.background);
+                    ws::text(stream, &json!({"type": "mode", "background": now}).to_string())?;
+                }
             }
             Message::Ping(p) => ws::write(stream, 0xA, &p)?,
             Message::Close => return Ok("Teilen beendet"),

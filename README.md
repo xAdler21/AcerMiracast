@@ -212,7 +212,10 @@ itself). The first message is text:
   device's name); missing or null = the outputs with "Neue Quellen: an". Ids of
   outputs that are not there yet are kept: the presentation appears when the output checks in.
 - `background`: shown on an output only while no foreground presentation is there; not counted in
-  the split. Changing it takes a new connection.
+  the split. To change it on the running connection send `{"type":"mode","background":false}`
+  (or `true`); the answer `{"type":"mode","background":...}` gives the value now in force. A tile on
+  an output that already shows four gets `{"type":"busy",...}` first and stays background
+  (since 0.1.16; older receivers don't answer, so reconnect then).
 - `takeover`: only for an output that already shows four: end those presentations instead of
   getting "busy".
 

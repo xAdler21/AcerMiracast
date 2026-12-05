@@ -62,6 +62,7 @@ def main():
     p.add_argument("--background", action="store_true")
     p.add_argument("--pattern", default="testsrc2")
     p.add_argument("--seconds", type=float, default=10)
+    p.add_argument("--toggle", type=float, default=0, help="flip background/tile every N s (\"mode\" message)")
     a = p.parse_args()
     source = "color=c=blue" if a.pattern == "blue" else a.pattern
     ffmpeg = subprocess.Popen(
@@ -89,7 +90,11 @@ def main():
 
     buf, sent, start = b"", 0, time.monotonic()
     aud = b"\x00\x00\x00\x01\x09"
+    background, flip_at = a.background, start + a.toggle
     while chunk := ffmpeg.stdout.read1(65536):
+        if a.toggle and time.monotonic() >= flip_at:
+            background, flip_at = not background, flip_at + a.toggle
+            ws_send(s, 0x1, json.dumps({"type": "mode", "background": background}).encode())
         buf += chunk
         while (end := buf.find(aud, 1)) > 0:
             unit, buf = buf[:end], buf[end:]
