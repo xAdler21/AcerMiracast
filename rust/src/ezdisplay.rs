@@ -137,8 +137,10 @@ pub enum Remote {
 
 /// A picture that waited longer than this for the device is not sent any more: the output skips to
 /// the next key frame (and asks the sources for one) instead of falling further and further behind
-/// a device that shows fewer pictures than come in.
-const MAX_BEHIND: Duration = Duration::from_millis(300);
+/// a device that shows fewer pictures than come in. Not less than a second: a lost packet stalls the
+/// connection for a TCP retransmission (200 ms and more), and skipping then freezes the picture
+/// until the next key frame, which is worse than catching up a moment later.
+const MAX_BEHIND: Duration = Duration::from_secs(1);
 
 enum Msg {
     /// picture, key frame, when it came
@@ -242,6 +244,8 @@ struct Worker {
     next_standby: Instant,
     /// how often pictures were skipped because the device did not keep up
     behind: u64,
+    /// the longest write of a picture to the device since the last note about it
+    slowest: Duration,
 }
 
 impl Worker {
@@ -249,7 +253,7 @@ impl Worker {
         let now = Instant::now();
         Worker {
             s, hub, overflow, state, conn: None, need_key: true, failures: 0, retry_at: now, mode: Mode::Standby,
-            shown: false, in_session: false, last_video: now, next_standby: now, behind: 0,
+            shown: false, in_session: false, last_video: now, next_standby: now, behind: 0, slowest: Duration::ZERO,
         }
     }
 
@@ -267,12 +271,16 @@ impl Worker {
                 Ok(Msg::Video(unit, key, came)) => {
                     self.in_session = true;
                     self.last_video = Instant::now();
-                    if came.elapsed() <= MAX_BEHIND {
+                    let waited = came.elapsed();
+                    if waited <= MAX_BEHIND {
                         self.send(unit, key, Mode::Live);
                     } else if !self.need_key && self.conn.is_some() {
                         self.behind += 1;
                         if self.behind.is_power_of_two() {
-                            self.log(format!("device does not keep up ({} times so far): skipping to the next key frame", self.behind));
+                            // slow writes: the device or the network; quick writes: this VM was busy
+                            self.log(format!("device does not keep up ({} times so far): a picture waited {} ms, slowest write {} ms; \
+                                              skipping to the next key frame", self.behind, waited.as_millis(), self.slowest.as_millis()));
+                            self.slowest = Duration::ZERO;
                         }
                         self.need_key = true;
                         self.hub.request_idr();
@@ -408,7 +416,9 @@ impl Worker {
             self.need_key = false;
         }
         let data = video(c.seq, &unit, self.s.width, self.s.height);
+        let started = Instant::now();
         let written = c.writer.lock().unwrap().write_all(&data);
+        self.slowest = self.slowest.max(started.elapsed());
         if let Err(e) = written {
             self.log(format!("send failed: {e}"));
             self.conn = None;

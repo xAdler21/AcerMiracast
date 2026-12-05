@@ -179,7 +179,7 @@ black until it sends one (the receiver asks every source for one). With nothing 
 target shows its standby picture, or nothing at all if it has none (a client then closes its
 window).
 
-A target never falls behind: a picture that waited more than 0.3 s for it (a client PC too busy to
+A target never falls behind: a picture that waited more than 1 s for it (a client PC too busy to
 show all pictures, a slow network) is dropped, and the target goes on at the next key frame, which
 the receiver asks the sources for. The log then says `device does not keep up`; the client says
 `ffplay kommt nicht hinterher` when its player takes pictures slowly.
