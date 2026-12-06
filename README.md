@@ -99,8 +99,7 @@ TCP 63630, 2425 and UDP 2425.
 
 The panel has two pages on the same port, without a login of its own (the HTTP interface stays
 open for Home Assistant). The button "Verwaltung" at the top of `/` leads to `/admin`, "Zurück"
-leads back; both keep `?name=` and ask first while a screen share of this page runs (leaving the
-page ends it):
+leads back; both keep `?name=`:
 
 | Page | Content |
 |---|---|
@@ -126,8 +125,8 @@ EAP-TLS certificates.
 ### Streams: several sources, several targets
 
 The receiver is a small streaming manager. Sources are Win+K laptops (up to four at the same
-time) and any number of senders on `/api/share` (the panel's "Bildschirm teilen", or programs
-such as the Plintus app). Targets ("outputs") are everything that receives like an Acer/EZCast
+time) and any number of senders on `/api/share` (programs such as the Plintus app and the rack
+PC; the panel itself has no screen sharing). Targets ("outputs") are everything that receives like an Acer/EZCast
 projector, all driven by the same code (`rust/src/ezdisplay.rs`):
 
 - the projector from `config.json` (`projector_host`);
@@ -188,8 +187,7 @@ at most about 0.2 s of pictures waiting for its player (ffplay, run without wait
 with more it skips to the next key frame itself, asks the receiver for one at once and says
 `ffplay kommt nicht hinterher`, so the receiver's connection to it never stalls.
 
-An open panel page reloads itself when the receiver has been updated with a new page (not while
-that browser shares its screen).
+An open panel page reloads itself when the receiver has been updated with a new page.
 
 The projector's own split is not used: it tells presenters apart by their IP address
 (`conference_control.cgi ... ip_address=`), and every stream from the VM comes from the same
@@ -226,7 +224,9 @@ Constrained Baseline in the picture size of `/api/status` `receiver.picture`, a 
 at least one frame a second; after 20 s without a message the receiver ends the presentation),
 optionally sound `0x02 channels pts_us rate | PCM s16le`. Answers (text):
 `{"type":"started","id":7}`, `{"type":"busy","by":"..."}`, `{"type":"key"}` (send a key frame
-now), `{"type":"ended","reason":"..."}`. `rust/testing/fake_sender.py` is a sender for tests.
+now), `{"type":"ended","reason":"..."}`. The receiver passes the video on unchanged; it only lowers
+`level_idc` in the SPS to the level of the picture size (3.1 for 1280x720, 4.0 for 1920x1080;
+hardware encoders write higher ones). `rust/testing/fake_sender.py` is a sender for tests.
 
 `GET /api/outputs` (no login, like the rest of the panel's interface) lists the outputs (not
 the clients still waiting for "Zulassen"):
@@ -285,36 +285,11 @@ sign-in (console window minimized); then press "Zulassen" in the panel. Linux: t
 installed (`apt install ffmpeg`); without a desktop under cage, for example
 `cage -- acermiracast-client-linux --server 10.21.0.232 --id tv --name TV --fullscreen --no-standby --default-off`.
 
-### Screen sharing from the panel
-
-"Bildschirm teilen" sends the screen of the PC the panel runs on, without Win+K
-(`rust/src/share.rs`, `rust/src/ws.rs`):
-
-1. The browser captures the screen (`getDisplayMedia`), scales it to the configured picture
-   size (black bars keep the aspect ratio) and encodes H.264 Constrained Baseline itself
-   (WebCodecs `avc1.42E01F` at 1280x720 / about 3.5 Mbit/s, `avc1.42E028` at 1920x1080 / about
-   6 Mbit/s; Annex B, a key frame every 2 s and whenever the projector asks for one).
-2. Each access unit goes as a binary WebSocket message to `GET /api/share` on port 8445
-   (`0x01 key pts_us | H.264`); sound as `0x02 channels pts_us rate | PCM s16le`.
-3. The VM passes the video to the projector unchanged, like the Win+K passthrough; it only lowers
-   `level_idc` in the SPS to 3.1 (hardware encoders write 4.1).
-
-The share is one more source (see "Streams"): it goes to the targets with "Neue Quellen: an",
-next to whoever presents there. Only where four already show, the panel asks
-first and ends those (anybody may take over). The WebSocket only accepts pages of the panel itself
-(Origin = Host) and programs (no Origin).
-
-Browsers offer screen capture and WebCodecs only on secure pages (https or localhost). The panel
-stays on http, so the browser must treat `http://10.21.0.232:8445` as secure: the Plintus app
-(WebView2) starts with `--unsafely-treat-insecure-origin-as-secure=http://10.21.0.232:8445`; in
-Chrome or Edge the same is set under `chrome://flags` -> "Insecure origins treated as secure".
-
 ### Sound
 
 The sound of both sources ends in one sink (`rust/src/audio.rs`): Win+K sends LPCM 48 kHz stereo
-in the MPEG-TS (stream type 0x83, read in `rust/src/ts.rs`), the screen sharing sends PCM from
-the chosen source (none, system sound of the shared screen, or an input device; a specific
-Windows output device needs a virtual audio cable as input). The sink shows the level in the
+in the MPEG-TS (stream type 0x83, read in `rust/src/ts.rs`), senders on `/api/share` may send
+PCM (`0x02` messages). The sink shows the level in the
 panel (`GET /api/audio`) and hands the samples with their timestamps to the target in
 `audio_target`. The only target so far is `none`; new targets implement `AudioTarget`.
 

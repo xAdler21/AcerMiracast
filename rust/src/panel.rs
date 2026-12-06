@@ -718,6 +718,6 @@ mod tests {
         assert!(super::page("open").contains(&format!("<body data-page=\"open\"{build}")));
         let wall = super::page("wall");
         assert!(wall.contains(&format!("<body data-page=\"open\" class=\"wall\"{build}")));
-        assert!(wall.contains("body.wall .top, body.wall #share-sec"));
+        assert!(wall.contains("body.wall .top { display: none"));
     }
 }

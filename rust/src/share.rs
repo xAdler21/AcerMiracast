@@ -1,7 +1,6 @@
-//! Screen sharing from the panel, or from a program: the browser captures the screen
-//! (getDisplayMedia), encodes H.264 Constrained Baseline in the configured picture size itself (WebCodecs) and sends it
-//! over a WebSocket on the panel's port (GET /api/share). The access units go to the outputs
-//! unchanged, like the Win+K passthrough; sound goes to the shared audio sink.
+//! Screen sharing from a program (Plintus app, rack PC): it encodes H.264 Constrained Baseline
+//! itself and sends it over a WebSocket on the panel's port (GET /api/share). The access units
+//! go to the outputs unchanged, like the Win+K passthrough; sound goes to the shared audio sink.
 //!
 //! Messages from the sender:
 //!   text   {"type":"hello","name":"Pult-PC","targets":["tv"],"background":false,"takeover":false}

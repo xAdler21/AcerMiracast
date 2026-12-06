@@ -132,7 +132,7 @@
   body[data-page="open"] #to-home, body[data-page="admin"] #to-admin { display: none; }
   body[data-page="admin"] .top { justify-content: flex-start; }
   body[data-page="admin"] .admin-gap { margin-top: 16px; }
-  body.wall .top, body.wall #share-sec { display: none !important; }
+  body.wall .top { display: none !important; }
   body.wall #b-sec { display: block !important; }
   /* a touch screen on the wall: a long press or a swipe must not select text */
   body.wall { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
@@ -149,29 +149,9 @@
     <div id="p-body"></div>
     <p id="message" role="status"></p>
   </section>
-  <section class="wide open-only" id="share-sec">
-    <h2><span class="dot" id="share-dot"></span>Bildschirm teilen<span class="state" id="share-state"></span></h2>
-    <p class="note">Zeigt den Bildschirm dieses PCs ohne Win+K auf den Zielen mit „Neue Quellen: an“ (Verwaltung,
-      „Ziele“); wohin genau, stellst du danach bei „Streams“ um. Den Bildschirm oder das Fenster wählst du im
-      Fenster des Browsers.</p>
-    <div class="share-row">
-      <label class="note" for="share-audio">Ton</label>
-      <select id="share-audio"></select>
-      <button id="share-names" hidden>Gerätenamen anzeigen</button>
-    </div>
-    <p class="note small">„Ton des geteilten Bildschirms“ gibt es, wenn du einen ganzen Bildschirm teilst
-      und im Auswahlfenster „Systemaudio teilen“ anhakst. Ein bestimmtes Windows-Ausgabegerät kann der
-      Browser nicht abgreifen: dafür ein virtuelles Audiokabel als Ausgabe einstellen und es hier als
-      Eingang wählen.</p>
-    <div class="buttons">
-      <button id="share-start">Bildschirm teilen</button>
-      <button id="share-stop" hidden>Teilen beenden</button>
-    </div>
-    <p class="warn" id="share-msg" role="status"></p>
-  </section>
   <section class="wide open-only" id="r-sec">
     <h2><span class="dot" id="r-dot"></span>Streams<span class="state" id="r-state">…</span></h2>
-    <p class="note manage">Jede Zeile ist eine Quelle (Win+K, „Bildschirm teilen“, Programme), jede Spalte ein Ziel.
+    <p class="note manage">Jede Zeile ist eine Quelle (Win+K, Plintus-App, Programme), jede Spalte ein Ziel.
       Im Feld wählst du wie in der Acer-Software, wo die Quelle auf dem Ziel zu sehen ist: Vollbild, Links, Rechts
       oder ein Viertel; wer dort im Weg ist, geht von diesem Ziel. „Hintergrund“ ist nur zu sehen, solange sonst
       nichts auf dem Ziel ist. Neue Quellen kommen auf die Ziele mit „Neue Quellen: an“ (Verwaltung, „Ziele“).</p>
@@ -271,7 +251,7 @@
   </section>
   <section class="wide admin-only" id="t-sec">
     <h2>Ton</h2>
-    <p class="note">Der Ton von Win+K und vom Bildschirm-Teilen kommt hier an. Die Pegelanzeige steht auf
+    <p class="note">Der Ton von Win+K kommt hier an. Die Pegelanzeige steht auf
       der Startseite bei „Übertragung“.</p>
     <div class="share-row">
       <label class="note" for="t-target">Ziel</label>
@@ -298,19 +278,14 @@ const POWER = { on: ["An", "up"], off: ["Aus", "unknown"], warming: ["Startet �
                 cooling: ["Kühlt ab …", "degraded"], unknown: ["Unbekannt", "unknown"] };
 const $ = id => document.getElementById(id);
 // "/" is the open panel, "/admin" the whole one (the Plintus app puts its PIN in front of it),
-// "/wall" the open panel for a wall tablet: no link to /admin, no screen sharing, plus the box status
+// "/wall" the open panel for a wall tablet: no link to /admin, plus the box status
 const ADMIN = document.body.dataset.page === "admin";
 const WALL = document.body.classList.contains("wall");
 if (ADMIN) document.title = "Beamer – Verwaltung";
-// switching pages keeps ?name=…; leaving the page ends a screen share started here
+// switching pages keeps the query (?name=… from the Plintus app)
 for (const id of ["to-admin", "to-home"]) {
   const a = $(id);
   a.href = a.getAttribute("href") + location.search;
-  a.onclick = e => {
-    if (typeof share !== "undefined" && share.running &&
-        !confirm("Du teilst gerade deinen Bildschirm. Beim Seitenwechsel endet das Teilen. Trotzdem wechseln?"))
-      e.preventDefault();
-  };
 }
 let lastStatus = null;
 
@@ -1032,7 +1007,7 @@ function showStreams(r, outputs) {
         () => api("session_stop", s.id, null, "Die Übertragung von „" + s.source + "“ beenden?", $("r-msg")))])]));
     const empty = list.length ? [] : [el("tr", {}, [el("td", { colSpan: outputs.length + 2, className: "note",
       textContent: "Niemand überträgt. Am Laptop Win+K drücken und „" + (r.name || "den Raum") +
-                   (WALL ? "“ wählen." : "“ wählen, oder oben „Bildschirm teilen“.") })])];
+                   "“ wählen." })])];
     $("r-matrix").replaceChildren(el("table", { className: "matrix" },
       [el("thead", {}, [headRow]), el("tbody", {}, [...sourceRows, ...empty])]));
   }
@@ -1071,7 +1046,7 @@ function showTargets(list, waiting) {
     const fresh = button(o.default ? "Neue Quellen: an" : "Neue Quellen: aus", o.default, false,
       () => api("output_default", o.id, { on: !o.default }, null, $("o-msg")));
     fresh.ariaPressed = o.default;
-    fresh.title = "Win+K, „Bildschirm teilen“ und Programme ohne eigenes Ziel kommen " + (o.default ? "hierher" : "nicht hierher");
+    fresh.title = "Win+K und Programme ohne eigenes Ziel kommen " + (o.default ? "hierher" : "nicht hierher");
     return el("div", { className: "setting" }, [el("i", { className: "dot " + cls }),
       el("span", { textContent: o.name + " (" + kindText(o) + "): " + text + (o.standby ? "" : ", ohne Wartebild") }),
       fresh,
@@ -1115,250 +1090,6 @@ function showAudioTarget(a) {
   sel.disabled = a.targets.length < 2;
 }
 $("t-target").onchange = () => api("audio_target", $("t-target").value, null, null, $("t-msg"));
-
-// ---- screen sharing from this browser (share.rs) ----------------------------------------------
-// getDisplayMedia -> canvas in the configured picture size (1280x720 or 1920x1080) -> WebCodecs
-// H.264 Constrained Baseline (what the projector plays) -> WebSocket /api/share -> the VM passes
-// it to the projector unchanged.
-const SHARE_AUDIO_KEY = "acermiracast.share.audio";
-const share = { running: false };
-function shareMsg(text) { $("share-msg").textContent = text || ""; }
-// default outputs that already show four presentations side by side: sharing would take them over
-function fullOutputs() {
-  return (lastStatus && lastStatus.outputs || []).filter(o => o.default && o.showing.filter(s => !s.background).length >= 4);
-}
-function shareState() {
-  const full = fullOutputs();
-  $("share-start").hidden = share.running;
-  $("share-stop").hidden = !share.running;
-  $("share-audio").disabled = share.running;
-  $("share-dot").className = "dot " + (share.running ? "up" : full.length ? "degraded" : "");
-  $("share-state").textContent = share.running ? "läuft" : full.length ? "voll: " + full.map(o => o.name).join(", ") : "";
-}
-function shareProblem() {
-  if (!window.isSecureContext)
-    return "Bildschirm teilen braucht eine als sicher geltende Seite. In der Plintus-App ist das eingerichtet. " +
-           "In Chrome oder Edge: unter chrome://flags bzw. edge://flags „Insecure origins treated as secure“ " +
-           "einschalten, " + location.origin + " eintragen und den Browser neu starten.";
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia)
-    return "Dieser Browser kann keinen Bildschirm aufnehmen.";
-  if (!window.VideoEncoder || !window.MediaStreamTrackProcessor || !window.VideoFrame)
-    return "Dieser Browser kann das Bild nicht selbst codieren. Bitte Chrome oder Edge nehmen.";
-  return "";
-}
-async function fillAudioChoices() {
-  const sel = $("share-audio");
-  let saved = "none";
-  try { saved = localStorage.getItem(SHARE_AUDIO_KEY) || "none"; } catch (e) {}
-  const opts = [["none", "Kein Ton"], ["system", "Ton des geteilten Bildschirms"]];
-  let unnamed = false;
-  try {
-    const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audioinput");
-    devices.forEach((d, i) => {
-      if (!d.label) unnamed = true;
-      opts.push(["input:" + d.deviceId, "Eingang: " + (d.label || "Gerät " + (i + 1))]);
-    });
-  } catch (e) {}
-  sel.replaceChildren(...opts.map(([v, l]) => el("option", { value: v, textContent: l, selected: v === saved })));
-  $("share-names").hidden = !unnamed;
-}
-$("share-audio").onchange = () => { try { localStorage.setItem(SHARE_AUDIO_KEY, $("share-audio").value); } catch (e) {} };
-$("share-names").onclick = async () => {
-  try {
-    const s = await navigator.mediaDevices.getUserMedia({ audio: true });
-    s.getTracks().forEach(t => t.stop());
-  } catch (e) { shareMsg("Ohne Freigabe zeigt der Browser keine Gerätenamen."); }
-  fillAudioChoices();
-};
-
-// picture size the VM sends to the projector (config video_width / video_height)
-function shareSize() {
-  const p = lastStatus && lastStatus.receiver && lastStatus.receiver.picture;
-  return p && p.width && p.height ? p : { width: 1280, height: 720 };
-}
-
-async function encoderConfig() {
-  const { width, height } = shareSize();
-  // Constrained Baseline level 3.1 holds 720p30, 1080p30 needs 4.0
-  const big = height > 720;
-  const config = { codec: big ? "avc1.42E028" : "avc1.42E01F", width, height, bitrate: big ? 6000000 : 3500000,
-                   framerate: 30, latencyMode: "realtime", avc: { format: "annexb" } };
-  for (const hw of ["prefer-hardware", "no-preference"]) {
-    const c = Object.assign({}, config, { hardwareAcceleration: hw });
-    try { if ((await VideoEncoder.isConfigSupported(c)).supported) return c; } catch (e) {}
-  }
-  return null;
-}
-
-function shareName() {
-  const fromUrl = new URLSearchParams(location.search).get("name");
-  return (fromUrl || "Browser").slice(0, 40);
-}
-
-async function startShare() {
-  shareMsg("");
-  const problem = shareProblem();
-  if (problem) return shareMsg(problem);
-  const config = await encoderConfig();
-  if (!config) return shareMsg("Dieser Browser kann kein H.264 (Constrained Baseline, " + shareSize().width + "×" +
-                               shareSize().height + ") codieren.");
-  const full = fullOutputs();
-  if (full.length && !confirm("Auf „" + full.map(o => o.name).join(", ") + "“ zeigen schon vier nebeneinander. " +
-                              "Übernehmen? Deren Übertragungen werden dabei beendet.")) return;
-  const audioChoice = $("share-audio").value;
-  let display;
-  try {
-    display = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: 30, max: 30 } }, audio: audioChoice === "system",
-      systemAudio: "include", selfBrowserSurface: "exclude", surfaceSwitching: "include" });
-  } catch (e) {
-    return shareMsg(e.name === "NotAllowedError" ? "Teilen abgebrochen." : "Bildschirm konnte nicht aufgenommen werden: " + e.message);
-  }
-  const tracks = display.getTracks();
-  let audioTrack = null;
-  if (audioChoice === "system") {
-    audioTrack = display.getAudioTracks()[0] || null;
-    if (!audioTrack) shareMsg("Kein Systemton: im Auswahlfenster einen ganzen Bildschirm wählen und „Systemaudio teilen“ anhaken. Es geht ohne Ton weiter.");
-  } else if (audioChoice.startsWith("input:")) {
-    try {
-      const mic = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: audioChoice.slice(6) },
-        echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 } });
-      audioTrack = mic.getAudioTracks()[0];
-      tracks.push(audioTrack);
-    } catch (e) { shareMsg("Der Ton-Eingang ist nicht verfügbar (" + e.message + "). Es geht ohne Ton weiter."); }
-  }
-
-  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/share");
-  ws.binaryType = "arraybuffer";
-  Object.assign(share, { running: true, ws, tracks, encoder: null, needKey: true, lastTs: 0, lastKey: 0, started: false });
-  shareState();
-  const videoTrack = display.getVideoTracks()[0];
-  videoTrack.onended = () => stopShare("");               // "Freigabe beenden" in the browser
-
-  ws.onopen = () => ws.send(JSON.stringify({ type: "hello", name: shareName(), takeover: full.length > 0 }));
-  ws.onclose = () => { if (share.running) stopShare(share.started ? "Die Verbindung zum Server ist weg." : "Der Server hat abgelehnt."); };
-  ws.onmessage = e => {
-    if (typeof e.data !== "string") return;
-    const m = JSON.parse(e.data);
-    if (m.type === "started") {
-      share.started = true;
-      runVideo(videoTrack, config);
-      if (audioTrack) runAudio(audioTrack);
-    } else if (m.type === "busy") {
-      stopShare("Kein Platz mehr: dort zeigen schon „" + m.by + "“.");
-    } else if (m.type === "key") {
-      share.needKey = true;
-      encodeCanvas();                                      // a still screen sends no new frames
-    } else if (m.type === "ended") {
-      stopShare(m.reason === "Teilen beendet" ? "" : m.reason);
-    }
-  };
-}
-
-function encodeCanvas() {
-  const s = share;
-  if (!s.running || !s.encoder || s.encoder.state !== "configured") return;
-  // too much waiting: drop this picture, start again with a key frame
-  if (s.encoder.encodeQueueSize > 2 || s.ws.bufferedAmount > 2000000) { s.needKey = true; return; }
-  const ts = Math.max(s.lastTs + 1000, s.frameTs || 0);
-  s.lastTs = ts;
-  const key = s.needKey || ts - s.lastKey > 2000000;
-  if (key) { s.lastKey = ts; s.needKey = false; }
-  const frame = new VideoFrame(s.canvas, { timestamp: ts });
-  s.encoder.encode(frame, { keyFrame: key });
-  frame.close();
-  s.lastEncode = performance.now();
-}
-
-async function runVideo(track, config) {
-  const s = share;
-  const W = config.width, H = config.height;
-  s.canvas = new OffscreenCanvas(W, H);
-  const g = s.canvas.getContext("2d");
-  g.fillStyle = "#000";
-  g.fillRect(0, 0, W, H);
-  s.encoder = new VideoEncoder({
-    output: chunk => {
-      if (s.ws.readyState !== WebSocket.OPEN) return;
-      const buf = new ArrayBuffer(10 + chunk.byteLength);
-      const v = new DataView(buf);
-      v.setUint8(0, 1);
-      v.setUint8(1, chunk.type === "key" ? 1 : 0);
-      v.setBigUint64(2, BigInt(Math.max(0, Math.round(chunk.timestamp))));
-      chunk.copyTo(new Uint8Array(buf, 10));
-      s.ws.send(buf);
-    },
-    error: e => stopShare("Fehler beim Codieren: " + e.message),
-  });
-  s.encoder.configure(config);
-  // a still screen delivers no frames: repeat the picture now and then so nothing stalls
-  s.repeat = setInterval(() => { if (performance.now() - (s.lastEncode || 0) > 1000) encodeCanvas(); }, 1000);
-  const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
-  s.videoReader = reader;
-  while (s.running) {
-    let r;
-    try { r = await reader.read(); } catch (e) { break; }
-    if (r.done) break;
-    const f = r.value;
-    const k = Math.min(W / f.displayWidth, H / f.displayHeight);
-    const w = Math.round(f.displayWidth * k), h = Math.round(f.displayHeight * k);
-    g.fillRect(0, 0, W, H);
-    g.drawImage(f, (W - w) / 2, (H - h) / 2, w, h);
-    s.frameTs = f.timestamp;
-    f.close();
-    if (performance.now() - (s.lastEncode || 0) >= 30) encodeCanvas();   // at most ~30 per second
-  }
-}
-
-async function runAudio(track) {
-  const s = share;
-  const reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
-  s.audioReader = reader;
-  while (s.running) {
-    let r;
-    try { r = await reader.read(); } catch (e) { break; }
-    if (r.done) break;
-    const a = r.value;
-    const n = a.numberOfFrames;
-    const left = new Float32Array(n), right = new Float32Array(n);
-    try {
-      a.copyTo(left, { planeIndex: 0, format: "f32-planar" });
-      if (a.numberOfChannels > 1) a.copyTo(right, { planeIndex: 1, format: "f32-planar" }); else right.set(left);
-    } catch (e) { a.close(); continue; }
-    const buf = new ArrayBuffer(14 + n * 4);
-    const v = new DataView(buf);
-    v.setUint8(0, 2);
-    v.setUint8(1, 2);
-    v.setBigUint64(2, BigInt(Math.max(0, Math.round(a.timestamp))));
-    v.setUint32(10, a.sampleRate);
-    const pcm = x => Math.max(-32768, Math.min(32767, Math.round(x * 32767)));
-    for (let i = 0; i < n; i++) {
-      v.setInt16(14 + i * 4, pcm(left[i]), true);
-      v.setInt16(16 + i * 4, pcm(right[i]), true);
-    }
-    a.close();
-    if (s.ws.readyState === WebSocket.OPEN && s.ws.bufferedAmount < 4000000) s.ws.send(buf);
-  }
-}
-
-function stopShare(message) {
-  const s = share;
-  if (!s.running) return;
-  s.running = false;
-  clearInterval(s.repeat);
-  (s.tracks || []).forEach(t => t.stop());
-  [s.videoReader, s.audioReader].forEach(r => { if (r) r.cancel().catch(() => {}); });
-  if (s.encoder && s.encoder.state !== "closed") s.encoder.close();
-  if (s.ws && s.ws.readyState <= WebSocket.OPEN) s.ws.close();
-  shareMsg(message);
-  shareState();
-  setTimeout(refresh, 500);
-}
-$("share-start").onclick = startShare;
-$("share-stop").onclick = () => stopShare("");
-if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) fillAudioChoices();
-else $("share-audio").replaceChildren(el("option", { value: "none", textContent: "Kein Ton" }));
-{ const p = shareProblem(); if (p) shareMsg(p); }
 
 // Wi-Fi Direct modes of the box: [value, title, what it does]
 const P2P_MODES = [
@@ -1430,12 +1161,11 @@ async function refresh() {
   try {
     const data = await (await fetch("/api/status", { cache: "no-store", signal: ctrl.signal })).json();
     lastStatus = data;
-    // the receiver was updated: load the new page (not while this browser shares its screen)
-    if (data.page && document.body.dataset.build && data.page !== document.body.dataset.build && !share.running) {
+    // the receiver was updated: load the new page
+    if (data.page && document.body.dataset.build && data.page !== document.body.dataset.build) {
       location.reload();
       return;
     }
-    shareState();
     showMeter(data.audio);
     showAudioTarget(data.audio);
     showProjector(data.projector);
