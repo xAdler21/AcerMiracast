@@ -1,5 +1,5 @@
 //! Screen sharing from the panel, or from a program: the browser captures the screen
-//! (getDisplayMedia), encodes H.264 Constrained Baseline 1280x720 itself (WebCodecs) and sends it
+//! (getDisplayMedia), encodes H.264 Constrained Baseline in the configured picture size itself (WebCodecs) and sends it
 //! over a WebSocket on the panel's port (GET /api/share). The access units go to the outputs
 //! unchanged, like the Win+K passthrough; sound goes to the shared audio sink.
 //!

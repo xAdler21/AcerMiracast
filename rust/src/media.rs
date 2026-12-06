@@ -23,6 +23,16 @@ pub struct VideoSize {
     pub fps: u32,
 }
 
+/// H.264 level for x264: 3.1 holds 1280x720p30, a bigger picture (1080p30) needs 4.0.
+pub fn h264_level(height: u32) -> &'static str {
+    if height > 720 { "4" } else { "3.1" }
+}
+
+/// The same level as level_idc in an SPS (31 = 3.1, 40 = 4.0).
+fn h264_level_idc(height: u32) -> u8 {
+    if height > 720 { 40 } else { 31 }
+}
+
 /// Queue in front of a child's stdin; drops data instead of blocking when the child is slow.
 struct Feeder {
     tx: Option<SyncSender<Vec<u8>>>,
@@ -85,6 +95,8 @@ pub struct Pipeline {
     transcoder: Option<(Child, Feeder)>,
     pub frames: Arc<AtomicU64>,
     audio_seen: bool,
+    /// highest level_idc passed on from browser encoders (feed_h264)
+    level_idc: u8,
 }
 
 impl Pipeline {
@@ -112,6 +124,7 @@ impl Pipeline {
             transcoder: None,
             frames: frames.clone(),
             audio_seen: false,
+            level_idc: h264_level_idc(size.height),
         };
         if let Some((fps, width)) = preview {
             let mut args = ffmpeg_input(raw_h264);
@@ -135,7 +148,7 @@ impl Pipeline {
                 [
                     "-vf",
                     &format!("fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,format=yuv420p"),
-                    "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.1", "-preset", "ultrafast",
+                    "-c:v", "libx264", "-profile:v", "baseline", "-level", h264_level(h), "-preset", "ultrafast",
                     "-tune", "zerolatency", "-g", &fps.to_string(), "-bf", "0", "-b:v", "3M", "-maxrate", "4M",
                     "-bufsize", "2M", "-x264-params", "aud=1:repeat-headers=1", "-f", "h264", "pipe:1",
                 ]
@@ -201,7 +214,7 @@ impl Pipeline {
 
     /// One H.264 access unit (Annex B) from the browser.
     pub fn feed_h264(&mut self, au: &mut [u8]) {
-        clamp_sps_level(au, 31);
+        clamp_sps_level(au, self.level_idc);
         if let Some((_, f)) = &self.preview {
             f.feed(au);
         }

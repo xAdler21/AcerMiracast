@@ -116,7 +116,7 @@ pub fn render_standby(width: u32, height: u32, room: &str, font: &str) -> io::Re
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i"])
         .arg(format!("color=c=0x0e1014:s={width}x{height}:r=1"))
         .args(["-frames:v", "1", "-vf", &filter, "-pix_fmt", "yuv420p", "-c:v", "libx264", "-profile:v", "baseline",
-               "-level", "3.1", "-bf", "0", "-x264-params", "repeat-headers=1", "-f", "h264", "pipe:1"])
+               "-level", crate::media::h264_level(height), "-bf", "0", "-x264-params", "repeat-headers=1", "-f", "h264", "pipe:1"])
         .stderr(std::process::Stdio::inherit())
         .output()?;
     let unit = crate::ts::AccessUnits::default()

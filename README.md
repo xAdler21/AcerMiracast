@@ -13,7 +13,8 @@ of its own, and control that projector from a web panel.
 ## How the picture gets to the projector
 
 1. Win+K: Windows connects to TCP 7250 (MS-MICE), the receiver negotiates Wi-Fi Display (RTSP)
-   and asks for **H.264 Constrained Baseline 1280x720p30** - exactly what the projector plays.
+   and asks for **H.264 Constrained Baseline 1280x720p30** - exactly what the projector plays
+   (1920x1080p30, level 4.0, when `video_width`/`video_height` are set to 1920x1080).
 2. The H.264 is taken out of the RTP/MPEG-TS stream and forwarded unchanged (no re-encoding).
    If a source insists on another format, ffmpeg re-encodes it (`video_mode` `transcode` forces that).
 3. To the projector (protocol rebuilt from a capture and the Acer eDisplay Pro software):
@@ -87,7 +88,7 @@ Settings in `/etc/acermiracast/config.json` (kept on update, new keys are added)
 | `projector_mac` | MAC of the projector: the VM sends the Wake-on-LAN packet itself (reaches the projector only while the router still knows its MAC; directed broadcasts are not routed) |
 | `wake_url` | Wake-on-LAN CGI on the box (projector off = not on the network); always used as well, it reaches the projector from inside its subnet |
 | `video_mode` | `passthrough` (default) or `transcode` |
-| `video_width`, `video_height`, `video_fps` | picture the projector takes (1280x720x30 on the Acer P5) |
+| `video_width`, `video_height`, `video_fps` | picture sent to the projector: 1280x720x30 or 1920x1080x30 (1280x720 when not set; the shipped config sets 1920x1080). The Acer P5 announces 1280x720, but that is only a bandwidth setting of its firmware; it shows 1920x1080 sharp |
 | `beacon_host` | IP of the beacon box |
 | `wifi_direct` | take Win+K connections that come over Wi-Fi Direct through the box (needs `install-p2p.sh` on the box) |
 | `audio_target` | where the sound of a session goes (`rust/src/audio.rs`); for now only `none` (dropped, level shown in the panel) |
@@ -221,7 +222,7 @@ itself). The first message is text:
   getting "busy".
 
 Then binary messages `0x01 flags(1 = key frame) pts_us(u64 BE) | one H.264 access unit` (Annex B,
-Constrained Baseline 1280x720, a key frame every second and whenever the receiver asks for one,
+Constrained Baseline in the picture size of `/api/status` `receiver.picture`, a key frame every second and whenever the receiver asks for one,
 at least one frame a second; after 20 s without a message the receiver ends the presentation),
 optionally sound `0x02 channels pts_us rate | PCM s16le`. Answers (text):
 `{"type":"started","id":7}`, `{"type":"busy","by":"..."}`, `{"type":"key"}` (send a key frame
@@ -289,9 +290,10 @@ installed (`apt install ffmpeg`); without a desktop under cage, for example
 "Bildschirm teilen" sends the screen of the PC the panel runs on, without Win+K
 (`rust/src/share.rs`, `rust/src/ws.rs`):
 
-1. The browser captures the screen (`getDisplayMedia`), scales it to 1280x720 (black bars keep
-   the aspect ratio) and encodes H.264 Constrained Baseline itself (WebCodecs `avc1.42E01F`,
-   Annex B, about 3.5 Mbit/s, a key frame every 2 s and whenever the projector asks for one).
+1. The browser captures the screen (`getDisplayMedia`), scales it to the configured picture
+   size (black bars keep the aspect ratio) and encodes H.264 Constrained Baseline itself
+   (WebCodecs `avc1.42E01F` at 1280x720 / about 3.5 Mbit/s, `avc1.42E028` at 1920x1080 / about
+   6 Mbit/s; Annex B, a key frame every 2 s and whenever the projector asks for one).
 2. Each access unit goes as a binary WebSocket message to `GET /api/share` on port 8445
    (`0x01 key pts_us | H.264`); sound as `0x02 channels pts_us rate | PCM s16le`.
 3. The VM passes the video to the projector unchanged, like the Win+K passthrough; it only lowers

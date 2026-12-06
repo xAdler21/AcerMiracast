@@ -516,7 +516,8 @@ impl Monitor {
             .map(|g| json!({"name": g.name, "ip": g.ip, "fullscreen": g.fullscreen})).collect();
         json!({"projector": projector, "beacon": beacon, "admin": *self.admin.lock().unwrap(), "guests": guests,
                "audio": self.hub.audio.status(), "outputs": self.outputs.status(), "waiting": self.outputs.waiting(),
-               "receiver": {"sessions": sessions, "name": self.config.room_name, "wifi_direct": self.config.wifi_direct},
+               "receiver": {"sessions": sessions, "name": self.config.room_name, "wifi_direct": self.config.wifi_direct,
+                            "picture": {"width": self.config.video_width, "height": self.config.video_height}},
                "time": now, "page": page_build()})
     }
 }

@@ -1117,8 +1117,9 @@ function showAudioTarget(a) {
 $("t-target").onchange = () => api("audio_target", $("t-target").value, null, null, $("t-msg"));
 
 // ---- screen sharing from this browser (share.rs) ----------------------------------------------
-// getDisplayMedia -> 1280x720 canvas -> WebCodecs H.264 Constrained Baseline (what the projector
-// plays) -> WebSocket /api/share -> the VM passes it to the projector unchanged.
+// getDisplayMedia -> canvas in the configured picture size (1280x720 or 1920x1080) -> WebCodecs
+// H.264 Constrained Baseline (what the projector plays) -> WebSocket /api/share -> the VM passes
+// it to the projector unchanged.
 const SHARE_AUDIO_KEY = "acermiracast.share.audio";
 const share = { running: false };
 function shareMsg(text) { $("share-msg").textContent = text || ""; }
@@ -1170,9 +1171,18 @@ $("share-names").onclick = async () => {
   fillAudioChoices();
 };
 
+// picture size the VM sends to the projector (config video_width / video_height)
+function shareSize() {
+  const p = lastStatus && lastStatus.receiver && lastStatus.receiver.picture;
+  return p && p.width && p.height ? p : { width: 1280, height: 720 };
+}
+
 async function encoderConfig() {
-  const config = { codec: "avc1.42E01F", width: 1280, height: 720, bitrate: 3500000, framerate: 30,
-                   latencyMode: "realtime", avc: { format: "annexb" } };
+  const { width, height } = shareSize();
+  // Constrained Baseline level 3.1 holds 720p30, 1080p30 needs 4.0
+  const big = height > 720;
+  const config = { codec: big ? "avc1.42E028" : "avc1.42E01F", width, height, bitrate: big ? 6000000 : 3500000,
+                   framerate: 30, latencyMode: "realtime", avc: { format: "annexb" } };
   for (const hw of ["prefer-hardware", "no-preference"]) {
     const c = Object.assign({}, config, { hardwareAcceleration: hw });
     try { if ((await VideoEncoder.isConfigSupported(c)).supported) return c; } catch (e) {}
@@ -1190,7 +1200,8 @@ async function startShare() {
   const problem = shareProblem();
   if (problem) return shareMsg(problem);
   const config = await encoderConfig();
-  if (!config) return shareMsg("Dieser Browser kann kein H.264 (Constrained Baseline, 1280×720) codieren.");
+  if (!config) return shareMsg("Dieser Browser kann kein H.264 (Constrained Baseline, " + shareSize().width + "×" +
+                               shareSize().height + ") codieren.");
   const full = fullOutputs();
   if (full.length && !confirm("Auf „" + full.map(o => o.name).join(", ") + "“ zeigen schon vier nebeneinander. " +
                               "Übernehmen? Deren Übertragungen werden dabei beendet.")) return;
@@ -1261,10 +1272,11 @@ function encodeCanvas() {
 
 async function runVideo(track, config) {
   const s = share;
-  s.canvas = new OffscreenCanvas(1280, 720);
+  const W = config.width, H = config.height;
+  s.canvas = new OffscreenCanvas(W, H);
   const g = s.canvas.getContext("2d");
   g.fillStyle = "#000";
-  g.fillRect(0, 0, 1280, 720);
+  g.fillRect(0, 0, W, H);
   s.encoder = new VideoEncoder({
     output: chunk => {
       if (s.ws.readyState !== WebSocket.OPEN) return;
@@ -1288,10 +1300,10 @@ async function runVideo(track, config) {
     try { r = await reader.read(); } catch (e) { break; }
     if (r.done) break;
     const f = r.value;
-    const k = Math.min(1280 / f.displayWidth, 720 / f.displayHeight);
+    const k = Math.min(W / f.displayWidth, H / f.displayHeight);
     const w = Math.round(f.displayWidth * k), h = Math.round(f.displayHeight * k);
-    g.fillRect(0, 0, 1280, 720);
-    g.drawImage(f, (1280 - w) / 2, (720 - h) / 2, w, h);
+    g.fillRect(0, 0, W, H);
+    g.drawImage(f, (W - w) / 2, (H - h) / 2, w, h);
     s.frameTs = f.timestamp;
     f.close();
     if (performance.now() - (s.lastEncode || 0) >= 30) encodeCanvas();   // at most ~30 per second

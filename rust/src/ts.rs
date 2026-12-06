@@ -201,8 +201,8 @@ pub fn nal_units(data: &[u8]) -> Vec<&[u8]> {
 }
 
 /// Lowers level_idc in every SPS of an access unit to `level` (31 = 3.1). Browser encoders
-/// (WebCodecs, hardware) write e.g. 4.1 although 3.1 was asked for; 720p30 fits 3.1, and Win+K
-/// sources send 3.1, the level the projector is known to take. level_idc is the fourth byte of
+/// (WebCodecs, hardware) write e.g. 4.1 although 3.1 was asked for; 720p30 fits 3.1, 1080p30
+/// fits 4.0 (media.rs picks the level from the configured picture). level_idc is the fourth byte of
 /// the SPS NAL (header, profile_idc, constraint flags, level_idc), before any emulation
 /// prevention can occur.
 pub fn clamp_sps_level(au: &mut [u8], level: u8) {

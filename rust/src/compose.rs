@@ -140,7 +140,7 @@ impl Compositor {
         let gop = rate.clone();
         let mut encoder = ffmpeg(&[
             "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", &size, "-framerate", &rate, "-i", "pipe:0",
-            "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.1", "-preset", "ultrafast", "-tune", "zerolatency",
+            "-c:v", "libx264", "-profile:v", "baseline", "-level", crate::media::h264_level(height), "-preset", "ultrafast", "-tune", "zerolatency",
             "-g", &gop, "-bf", "0", "-b:v", "3M", "-maxrate", "4M", "-bufsize", "2M",
             "-x264-params", "aud=1:repeat-headers=1", "-f", "h264", "pipe:1",
         ])?;

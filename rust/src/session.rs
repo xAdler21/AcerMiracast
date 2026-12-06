@@ -23,25 +23,32 @@ pub struct Options {
     pub preview: Option<(u32, u32)>,
 }
 
-/// CEA resolution bit for 1280x720p30 and its index (Wi-Fi Display spec, table 5-10).
+/// CEA resolution bits (Wi-Fi Display spec, table 5-10): 1280x720p30 (index 5), 1920x1080p30 (index 7).
 const CEA_720P30: u32 = 0x20;
+const CEA_1080P30: u32 = 0x80;
+
+/// CEA mode of the configured picture: 1080p30 if configured, else 720p30.
+fn cea(o: &Options) -> u32 {
+    if o.video.height >= 1080 { CEA_1080P30 } else { CEA_720P30 }
+}
 
 fn video_formats(o: &Options) -> String {
     if o.passthrough {
-        // native 720p30 (CEA index 5), CBP level 3.1, only 1280x720p30: H.264 the projector can
-        // play as it is
-        "28 00 01 01 00000020 00000000 00000000 00 0000 0000 00 none none".into()
+        // only the configured size at 30 fps, CBP: H.264 the projector can play as it is.
+        // native = CEA index << 3; level 3.1 (bit 0x01) holds 720p30, 1080p30 needs 4.0 (0x04)
+        let (native, level) = if cea(o) == CEA_1080P30 { (0x38, 0x04) } else { (0x28, 0x01) };
+        format!("{native:02x} 00 01 {level:02x} {:08x} 00000000 00000000 00 0000 0000 00 none none", cea(o))
     } else {
         // CHP|CBP level 4.2, all CEA / VESA / handheld modes
         "00 00 03 10 0001ffff 1fffffff 00001fff 00 0000 0000 10 none none".into()
     }
 }
 
-/// True if the source's choice (M4) is plain CBP 1280x720p30.
-fn is_projector_format(chosen: &str) -> bool {
+/// True if the source's choice (M4) is plain CBP in exactly the CEA mode `cea`.
+fn is_projector_format(chosen: &str, cea: u32) -> bool {
     let f: Vec<&str> = chosen.split_whitespace().collect();
     let hex = |i: usize| f.get(i).and_then(|v| u32::from_str_radix(v, 16).ok());
-    f.len() >= 7 && hex(2) == Some(1) && hex(4) == Some(CEA_720P30) && hex(5) == Some(0) && hex(6) == Some(0)
+    f.len() >= 7 && hex(2) == Some(1) && hex(4) == Some(cea) && hex(5) == Some(0) && hex(6) == Some(0)
 }
 
 struct Message {
@@ -313,7 +320,7 @@ impl Session {
                         }
                     }
                     if let Some(chosen) = params.get("wfd_video_formats") {
-                        let direct = o.passthrough && is_projector_format(chosen);
+                        let direct = o.passthrough && is_projector_format(chosen, cea(o));
                         let mut slot = pipeline.lock().unwrap();
                         if slot.is_some() {
                             log(format!("RTSP: source renegotiated video '{chosen}'"));
@@ -419,9 +426,25 @@ fn receive_rtp(sock: UdpSocket, pipeline: Arc<Mutex<Option<Pipeline>>>, stop: Ar
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn options(width: u32, height: u32) -> Options {
+        Options { rtp_port: 0, idle_timeout: Duration::ZERO, passthrough: true,
+                  video: VideoSize { width, height, fps: 30 }, preview: None }
+    }
+
     #[test]
     fn projector_format() {
-        assert!(super::is_projector_format("28 00 01 01 00000020 00000000 00000000 00 0000 0000 00 none none"));
-        assert!(!super::is_projector_format("00 00 01 10 00000100 00000000 00000000 00 0000 0000 00 none none"));
+        assert!(is_projector_format("28 00 01 01 00000020 00000000 00000000 00 0000 0000 00 none none", CEA_720P30));
+        assert!(!is_projector_format("00 00 01 10 00000100 00000000 00000000 00 0000 0000 00 none none", CEA_720P30));
+        assert!(is_projector_format("38 00 01 04 00000080 00000000 00000000 00 0000 0000 00 none none", CEA_1080P30));
+        assert!(!is_projector_format("28 00 01 01 00000020 00000000 00000000 00 0000 0000 00 none none", CEA_1080P30));
+    }
+
+    #[test]
+    fn offered_format_follows_config() {
+        // 720p stays byte for byte what the projector has always been offered
+        assert_eq!(video_formats(&options(1280, 720)), "28 00 01 01 00000020 00000000 00000000 00 0000 0000 00 none none");
+        assert_eq!(video_formats(&options(1920, 1080)), "38 00 01 04 00000080 00000000 00000000 00 0000 0000 00 none none");
     }
 }
