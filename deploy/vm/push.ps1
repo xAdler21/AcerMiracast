@@ -1,7 +1,7 @@
 # Pack receiver + installer and run install.sh on the VM in ONE ssh session.
-# Usage: .\deploy\vm\push.ps1 [-Vm 10.21.0.232]
+# Usage: .\deploy\vm\push.ps1 [-Vm 10.1.34.236]
 #        -ProjectorHost <ip> also writes that address into /etc/acermiracast/config.json
-param([string]$Vm = '10.21.0.232', [string]$User = 'claude', [string]$ProjectorHost = '')
+param([string]$Vm = '10.1.34.236', [string]$User = 'claude', [string]$ProjectorHost = '')
 if ($ProjectorHost -and $ProjectorHost -notmatch '^[0-9.]+$') { throw 'ProjectorHost must be an IPv4 address' }
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')

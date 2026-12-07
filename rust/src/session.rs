@@ -208,7 +208,10 @@ impl Session {
     }
 
     fn rtsp(&self, o: &Options, hub: &Arc<Hub>, output: Option<Outputs>, pipeline: &Arc<Mutex<Option<Pipeline>>>) -> io::Result<()> {
-        let stream = TcpStream::connect_timeout(&SocketAddr::new(self.source_ip, self.rtsp_port), Duration::from_secs(10))?;
+        // through the box the RTSP port answers in milliseconds; a laptop that already ended its
+        // projection but is still in the Wi-Fi Direct group never answers: give up on it quickly
+        let wait = Duration::from_secs(if self.punch.is_some() { 3 } else { 10 });
+        let stream = TcpStream::connect_timeout(&SocketAddr::new(self.source_ip, self.rtsp_port), wait)?;
         stream.set_read_timeout(Some(Duration::from_millis(250)))?;
         stream.set_nodelay(true)?;
         log(format!("RTSP connected to {}:{}", self.source_ip, self.rtsp_port));

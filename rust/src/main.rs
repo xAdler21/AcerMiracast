@@ -290,7 +290,7 @@ fn wifi_direct(mice: Arc<Mice>, box_host: String, rtp_port: u16) {
     log(format!("Wi-Fi Direct: watching {box_host} for connected laptops"));
     let mut last: Option<(String, Instant)> = None;
     loop {
-        thread::sleep(Duration::from_secs(2));
+        thread::sleep(Duration::from_millis(500));
         if mice.current.lock().unwrap().iter().any(|(_, p, _)| *p == rtp_port) {
             continue; // the box forwards only the first RTP port
         }
@@ -303,8 +303,9 @@ fn wifi_direct(mice: Arc<Mice>, box_host: String, rtp_port: u16) {
             last = None;
             continue;
         }
-        // one attempt per connected laptop, repeated every 15 s while it stays connected
-        if last.as_ref().is_some_and(|(p, t)| *p == peer && t.elapsed() < Duration::from_secs(15)) {
+        // one attempt per connected laptop, repeated every 3 s while it stays connected: after a
+        // projection the laptop stays in the group for a while, and a new Win+K must not wait long
+        if last.as_ref().is_some_and(|(p, t)| *p == peer && t.elapsed() < Duration::from_secs(3)) {
             continue;
         }
         last = Some((peer.clone(), Instant::now()));
