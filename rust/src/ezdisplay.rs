@@ -269,6 +269,11 @@ impl Worker {
         loop {
             match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(Msg::Video(unit, key, came)) => {
+                    if !self.in_session {
+                        // someone starts presenting: try the device now instead of waiting out
+                        // the back-off of up to 2 min left from attempts while it was off
+                        self.retry_at = Instant::now();
+                    }
                     self.in_session = true;
                     self.last_video = Instant::now();
                     let waited = came.elapsed();

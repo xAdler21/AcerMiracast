@@ -194,8 +194,8 @@ impl Session {
             });
         }
         let rtp_thread = {
-            let (pipeline, stop) = (pipeline.clone(), rtp_stop.clone());
-            thread::spawn(move || receive_rtp(rtp, pipeline, stop))
+            let (pipeline, stop, hub) = (pipeline.clone(), rtp_stop.clone(), hub.clone());
+            thread::spawn(move || receive_rtp(rtp, pipeline, stop, &hub))
         };
         let result = self.rtsp(o, &hub, output, &pipeline);
         if let Err(e) = result {
@@ -368,12 +368,15 @@ impl Session {
 }
 
 /// Receives RTP (payload type 33, MPEG-TS) and passes the TS bytes on in sequence order,
-/// holding back at most 16 packets while waiting for a missing one.
-fn receive_rtp(sock: UdpSocket, pipeline: Arc<Mutex<Option<Pipeline>>>, stop: Arc<AtomicBool>) -> (u64, u64) {
+/// holding back at most 16 packets while waiting for a missing one. A lost packet asks the
+/// source for a key frame: the outputs get the H.264 unchanged, and without one the broken
+/// blocks would stay on screen until the source sends a key frame by itself.
+fn receive_rtp(sock: UdpSocket, pipeline: Arc<Mutex<Option<Pipeline>>>, stop: Arc<AtomicBool>, hub: &Hub) -> (u64, u64) {
     let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
     let mut held: HashMap<u16, Vec<u8>> = HashMap::new();
     let mut expected: Option<u16> = None;
     let (mut packets, mut lost) = (0u64, 0u64);
+    let mut key_asked: Option<Instant> = None;
     let mut buf = vec![0u8; 65536];
     while !stop.load(Ordering::Relaxed) {
         let Ok((n, _)) = sock.recv_from(&mut buf) else { continue };
@@ -418,6 +421,11 @@ fn receive_rtp(sock: UdpSocket, pipeline: Arc<Mutex<Option<Pipeline>>>, stop: Ar
             } else if held.len() > 16 {
                 lost += 1;
                 exp = exp.wrapping_add(1);
+                // a key frame is large: at most one request a second
+                if key_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                    key_asked = Some(Instant::now());
+                    hub.request_idr();
+                }
             } else {
                 break;
             }
@@ -442,6 +450,28 @@ mod tests {
         assert!(!is_projector_format("00 00 01 10 00000100 00000000 00000000 00 0000 0000 00 none none", CEA_720P30));
         assert!(is_projector_format("38 00 01 04 00000080 00000000 00000000 00 0000 0000 00 none none", CEA_1080P30));
         assert!(!is_projector_format("28 00 01 01 00000020 00000000 00000000 00 0000 0000 00 none none", CEA_1080P30));
+    }
+
+    #[test]
+    fn lost_packet_asks_for_a_key_frame() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = sock.local_addr().unwrap();
+        let (hub, stop) = (Hub::new("none"), Arc::new(AtomicBool::new(false)));
+        let receiver = {
+            let (hub, stop) = (hub.clone(), stop.clone());
+            thread::spawn(move || receive_rtp(sock, Arc::new(Mutex::new(None)), stop, &hub))
+        };
+        let send = UdpSocket::bind("127.0.0.1:0").unwrap();
+        for seq in (0u16..40).filter(|s| *s != 5) {
+            let mut packet = vec![0x80, 33, (seq >> 8) as u8, seq as u8, 0, 0, 0, 0, 0, 0, 0, 1];
+            packet.extend_from_slice(&[0x47; 188]);
+            send.send_to(&packet, to).unwrap();
+        }
+        thread::sleep(Duration::from_millis(300)); // loopback: all 39 are read by then
+        stop.store(true, Ordering::Relaxed);
+        let (packets, lost) = receiver.join().unwrap();
+        assert_eq!((packets, lost), (39, 1));
+        assert_eq!(hub.idr(), 1);
     }
 
     #[test]
