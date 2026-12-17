@@ -26,6 +26,8 @@ pub struct Options {
 /// CEA resolution bits (Wi-Fi Display spec, table 5-10): 1280x720p30 (index 5), 1920x1080p30 (index 7).
 const CEA_720P30: u32 = 0x20;
 const CEA_1080P30: u32 = 0x80;
+/// Key frames asked of a Win+K source at most this often.
+const IDR_EVERY: Duration = Duration::from_secs(3);
 
 /// CEA mode of the configured picture: 1080p30 if configured, else 720p30.
 fn cea(o: &Options) -> u32 {
@@ -224,6 +226,7 @@ impl Session {
         let mut keepalive_every = Duration::from_secs(20);
         let mut keepalive_at = Instant::now() + keepalive_every;
         let mut idr_seen = hub.idr();
+        let mut idr_sent: Option<Instant> = None;
         loop {
             if let Some(id) = &session_id {
                 if Instant::now() >= keepalive_at {
@@ -237,8 +240,12 @@ impl Session {
                 }
                 return Ok(());
             }
-            if session_id.is_some() && hub.idr() != idr_seen {
+            // Every output asks every source (a TV whose player lags asked about once a second):
+            // at most one key frame every 3 s, they are large and over Wi-Fi Direct cost packets.
+            // A request in between is sent when the 3 s are over.
+            if session_id.is_some() && hub.idr() != idr_seen && idr_sent.is_none_or(|t| t.elapsed() >= IDR_EVERY) {
                 idr_seen = hub.idr();
+                idr_sent = Some(Instant::now());
                 c.request("SET_PARAMETER", &url, &[("Session", session_id.clone().unwrap())], "wfd_idr_request\r\n")?;
             }
             let Some(msg) = c.read()? else {

@@ -598,12 +598,17 @@ fn read_loop(mut stream: TcpStream, alive: Arc<AtomicBool>, state: Arc<AtomicU32
         }
         let w: Vec<u32> = body.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
         let shown: Vec<String> = w.iter().take(6).map(|v| format!("{v:x}")).collect();
-        log(format!("{label}: message {}", shown.join(" ")));
+        // a lagging client repeats the stream answer to get a key frame: that one is logged on change only
+        if w.first() != Some(&CMD_REQUEST_STREAM) {
+            log(format!("{label}: message {}", shown.join(" ")));
+        }
         match w.first() {
             Some(&CMD_REQUEST_STREAM) if w.len() >= 6 => {
                 let ok = w[5] == 1;
-                state.store(if ok { STATE_ALLOWED } else { STATE_DENIED }, Ordering::Relaxed);
-                log(format!("{label}: stream request {}", if ok { "accepted" } else { "DENIED" }));
+                let now = if ok { STATE_ALLOWED } else { STATE_DENIED };
+                if state.swap(now, Ordering::Relaxed) != now {
+                    log(format!("{label}: stream request {} ({})", if ok { "accepted" } else { "DENIED" }, shown.join(" ")));
+                }
                 if ok {
                     hub.request_idr();
                 }
